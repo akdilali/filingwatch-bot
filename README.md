@@ -1,2 +1,38 @@
-# filingwatch-bot
-Python bot that watches new USPTO trademark filings, scores them and posts the most interesting ones to X.
+# FilingWatch Bot
+
+A Python bot that watches new USPTO trademark filings, picks the most interesting ones and posts them to X. It also posts SEC funding alerts and a daily tech news digest.
+
+> **Status:** not running since April 2026. The code is published as a reference.
+
+## How it works
+
+1. **Incremental scan** – `tsdr_scraper.py` finds the latest trademark serial number on USPTO TSDR, compares it with the last serial stored in `scraper_state.json` and fetches only the filings in between. Requests run in parallel with rate limiting and retries. If the bot has been offline for a long time, the catch-up is capped at the latest 2,000 filings.
+2. **Scoring** – `main_v2.py` gives each filing an importance score based on the owner (well-known companies), technology keywords and popular sectors. `weird_filter.py` flags unusual filings; at most one of those is posted per day.
+3. **Selection** – the top two filings per run are selected. Anything already listed in `posted_tweets.json` is skipped, so a filing is never posted twice.
+4. **Visuals** – if the filing has an official drawing it is downloaded; otherwise `visuals.py` renders a card image with Pillow.
+5. **Posting** – tweets are sent through the X API with Tweepy, with a short AI-written comment (OpenAI `gpt-4o-mini`).
+6. **History and weekly stats** – every scanned filing is appended to `history.json`. On Mondays `analyzer.py` builds a weekly statistics tweet from it.
+
+## Other jobs
+
+- `sec_bot.py` – reads the SEC EDGAR Form D feed and posts funding rounds of USD 20 million or more.
+- `tech_news.py` – posts items from Techmeme, Product Hunt and GitHub Trending.
+
+## Scheduling
+
+The bot ran on GitHub Actions every six hours. After each run the workflow committed the state files back to the repository, which gave the bot persistence without a database. The workflow is kept in `deploy/github-actions/daily_bot.yml` for reference; move it to `.github/workflows/` to enable it.
+
+## Run locally
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env        # add your X API keys and OPENAI_API_KEY
+python main_v2.py preview   # show candidates without posting
+python main_v2.py run       # scan and post
+```
+
+## Built with
+
+Python, Requests, BeautifulSoup, Tweepy, Pillow, OpenAI API, GitHub Actions

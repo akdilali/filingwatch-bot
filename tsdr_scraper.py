@@ -1,399 +1,309 @@
 """
-TSDR (Trademark Status & Document Retrieval) Scraper
-Fetches near real-time USPTO trademark data
+USPTO trademark data through the official TSDR API.
+
+The API needs a free key (https://account.uspto.gov/api-manager/), read from
+the USPTO_API_KEY environment variable. Up to 25 serial numbers are fetched
+per request, and requests are spaced out to stay under the documented limit
+of 60 requests per minute.
 """
 
-import requests
-from bs4 import BeautifulSoup
-import re
-import time
 import json
-import os
-from datetime import datetime
-from typing import Optional, Dict, List
 import logging
+import os
+import time
+from datetime import datetime
+from typing import Dict, List, Optional
 
-# Logging setup
+import requests
+
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-# Constants
-TSDR_BASE_URL = "https://tsdr.uspto.gov/statusview/sn{serial}"
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.5",
-}
+API_BASE_URL = "https://tsdrapi.uspto.gov/ts/cd"
+API_KEY_ENV = "USPTO_API_KEY"
+BATCH_SIZE = 25             # the API accepts at most 25 serial numbers per request
+MIN_REQUEST_INTERVAL = 1.1  # seconds; keeps the bot under 60 requests per minute
+SERIES_SIZE = 1_000_000     # serial number = two-digit series code + six digits
+# When a series fills up USPTO continues in another one: series 99 was
+# followed by series 50 in July 2026.
+NEXT_SERIES = {99: 50}
 
-# State file
 STATE_FILE = "scraper_state.json"
+DEFAULT_SERIAL = 99530000
+
+
+class TSDRError(Exception):
+    """The API refused the request (missing or invalid key, or an unexpected answer)."""
 
 
 class TSDRScraper:
-    """USPTO TSDR Scraper - near real-time trademark data"""
-    
-    # User Agents to rotate
-    USER_AGENTS = [
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:126.0) Gecko/20100101 Firefox/126.0",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0"
-    ]
-    
-    def __init__(self, rate_limit_delay: float = 1.0):
-        self.rate_limit_delay = rate_limit_delay
-        self.last_request_time = 0
-        self.state = self._load_state()
-        self._reset_session()
+    """Reads new trademark applications from the TSDR API."""
 
-    def _reset_session(self):
-        """Create a fresh session with a random User-Agent"""
-        import random
+    def __init__(self, rate_limit_delay: float = MIN_REQUEST_INTERVAL, api_key: Optional[str] = None):
+        self.rate_limit_delay = max(rate_limit_delay, MIN_REQUEST_INTERVAL)
+        self.last_request_time = 0.0
+        self.api_key = api_key or os.environ.get(API_KEY_ENV, "")
         self.session = requests.Session()
-        ua = random.choice(self.USER_AGENTS)
-        self.session.headers.update({
-            "User-Agent": ua,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
-        })
-        logger.debug(f"New session created with UA: {ua[:30]}...")
-        
+        self.session.headers.update({"USPTO-API-KEY": self.api_key, "Accept": "application/json"})
+        self.state = self._load_state()
+
+    # ----- state -----
+
     def _load_state(self) -> dict:
-        """Load the scraper state"""
         if os.path.exists(STATE_FILE):
             try:
                 with open(STATE_FILE, 'r') as f:
                     return json.load(f)
-            except:
+            except (OSError, ValueError):
                 pass
         return {
-            "last_serial": 99530000,  # Starting point
-            "highest_valid_serial": 99530000,
-            "last_scan_time": None
+            "last_serial": DEFAULT_SERIAL,
+            "highest_valid_serial": DEFAULT_SERIAL,
+            "last_scan_time": None,
         }
-    
+
     def _save_state(self):
-        """Save the scraper state"""
         with open(STATE_FILE, 'w') as f:
             json.dump(self.state, f, indent=2)
-    
+
+    # ----- HTTP -----
+
     def _rate_limit(self):
-        """Rate limiting - without overloading USPTO"""
         elapsed = time.time() - self.last_request_time
         if elapsed < self.rate_limit_delay:
             time.sleep(self.rate_limit_delay - elapsed)
         self.last_request_time = time.time()
-    
-    def fetch_trademark(self, serial: int, retries: int = 3) -> Optional[Dict]:
-        """Fetch the details of a single trademark (with retries)"""
-        
+
+    def _get(self, path: str, retries: int = 3) -> Optional[requests.Response]:
+        """GET with rate limiting. Returns None for 'not found' and after repeated failures."""
+        if not self.api_key:
+            raise TSDRError(f"{API_KEY_ENV} is not set")
+
+        url = f"{API_BASE_URL}/{path}"
         for attempt in range(retries + 1):
             self._rate_limit()
-            
-            url = TSDR_BASE_URL.format(serial=serial)
             try:
-                response = self.session.get(url, timeout=20)
-                
-                # Rate limit handling
-                if response.status_code == 429:
-                    wait_time = (attempt + 1) * 5
-                    logger.warning(f"Rate limit (429) serial {serial}. Waiting {wait_time}s...")
-                    time.sleep(wait_time)
-                    continue
-                
-                if response.status_code == 403:
-                    logger.warning(f"HTTP 403 (Forbidden) on serial {serial}. Resetting session...")
-                    self._reset_session()
-                    time.sleep(2) # Extra wait after reset
-                    continue
-
-                if response.status_code != 200:
-                    logger.warning(f"HTTP {response.status_code} requesting serial {serial}")
-                    return None
-                
-                data = self._parse_trademark_page(response.text, serial)
-                if data:
-                    return data
-                
-                # If parsing failed, it might be a partial page due to server load
-                # Log it, but don't retry immediately unless we are sure it's a server error
-                # For now, return None if parser fails (valid page but data missing)
-                return None
-                
+                response = self.session.get(url, timeout=30)
             except requests.RequestException as e:
-                logger.error(f"Error fetching serial {serial} (Attempt {attempt+1}): {e}")
-                if attempt < retries:
-                    time.sleep((attempt + 1) * 2)
-                else:
-                    return None
-        return None
-    
-    def _parse_trademark_page(self, html: str, serial: int) -> Optional[Dict]:
-        """Parse the TSDR HTML page"""
-        soup = BeautifulSoup(html, 'html.parser')
-        
-        # Find the mark name
-        mark_name = self._extract_value(soup, "Mark Literal Elements:")
-        if not mark_name:
-            mark_name = self._extract_value(soup, "Mark:")
-        
-        if not mark_name:
-            return None  # Invalid/empty trademark
-        
-        # Extract the other fields
-        filing_date = self._extract_value(soup, "Application Filing Date:")
-        status = self._extract_value(soup, "Status:")
-        status_date = self._extract_value(soup, "Status Date:")
-        mark_type = self._extract_value(soup, "Mark Type:")
-        
-        # Owner info
-        owner = self._extract_owner(soup)
-        
-        # Goods/Services
-        goods_services = self._extract_goods_services(soup)
-        
-        # International Class
-        int_class = self._extract_value(soup, "International Class:")
-        
-        # Drawing Type
-        drawing_type = self._extract_value(soup, "Mark Drawing Type:")
+                logger.error(f"Request failed (attempt {attempt + 1}): {e}")
+                time.sleep((attempt + 1) * 2)
+                continue
 
-        # Image URL
-        image_url = self._extract_image_url(soup)
-        
+            if response.status_code == 200:
+                return response
+            if response.status_code in (204, 404):
+                return None
+            if response.status_code in (401, 403):
+                raise TSDRError(f"The TSDR API refused the key (HTTP {response.status_code})")
+            if response.status_code == 429:
+                wait_time = (attempt + 1) * 30
+                logger.warning(f"Rate limit reached (429). Waiting {wait_time}s...")
+                time.sleep(wait_time)
+                continue
+            if response.status_code >= 500:
+                time.sleep((attempt + 1) * 5)
+                continue
+            raise TSDRError(f"Unexpected HTTP {response.status_code}: {response.text[:200]}")
+        return None
+
+    def fetch_batch(self, serials: List[int]) -> List[Dict]:
+        """Fetch up to 25 serial numbers in one request. Unknown serials are left out."""
+        if not serials:
+            return []
+        if len(serials) > BATCH_SIZE:
+            raise ValueError(f"At most {BATCH_SIZE} serial numbers per request")
+
+        response = self._get("caseMultiStatus/sn?ids=" + ",".join(str(s) for s in serials))
+        if response is None:
+            return []
+        try:
+            payload = response.json()
+        except ValueError:
+            logger.error("The API answer was not JSON")
+            return []
+
+        trademarks = []
+        for transaction in payload.get("transactionList") or []:
+            for case in transaction.get("trademarks") or []:
+                tm = self._parse_case(case)
+                if tm:
+                    trademarks.append(tm)
+        trademarks.sort(key=lambda tm: int(tm["serial_number"]))
+        return trademarks
+
+    def fetch_trademark(self, serial: int) -> Optional[Dict]:
+        """Fetch a single trademark, or None if the serial number is unknown."""
+        found = self.fetch_batch([serial])
+        return found[0] if found else None
+
+    # ----- parsing -----
+
+    def _parse_case(self, case: Dict) -> Optional[Dict]:
+        status = case.get("status") or {}
+        serial = status.get("serialNumber")
+        mark_name = (status.get("markElement") or "").strip()
+        if not serial or not mark_name:
+            return None  # design-only marks have no text to post
+
+        goods = [g.get("description") or "" for g in case.get("gsList") or []]
+        goods_text = "; ".join(g.strip() for g in goods if g.strip())[:500]
+        filing_date = status.get("filingDate")
+
         return {
             "serial_number": str(serial),
-            "mark_name": mark_name.strip() if mark_name else None,
-            "filing_date": self._parse_date(filing_date),
-            "filing_date_raw": filing_date.strip() if filing_date else None,
-            "status": status.strip() if status else None,
-            "status_date": status_date.strip() if status_date else None,
-            "mark_type": mark_type.strip() if mark_type else None,
-            "owner": owner,
-            "goods_services": goods_services,
-            "international_class": int_class.strip() if int_class else None,
-            "drawing_type": drawing_type.strip() if drawing_type else None,
-            "image_url": image_url,
+            "mark_name": mark_name,
+            "filing_date": filing_date,
+            "filing_date_raw": self._display_date(filing_date),
+            "status": (status.get("extStatusDesc") or "").strip() or None,
+            "status_date": status.get("statusDate"),
+            "mark_type": self._mark_type(status),
+            "owner": self._owner_name(case.get("parties") or {}),
+            "goods_services": goods_text or None,
+            "international_class": self._first_class(case.get("gsList") or []),
+            "drawing_type": status.get("markDrawingCd"),
+            "image_url": f"{API_BASE_URL}/rawImage/{serial}",
             "tsdr_url": f"https://tsdr.uspto.gov/caseviewer/SNUM/{serial}",
-            "scraped_at": datetime.now().isoformat()
+            "scraped_at": datetime.now().isoformat(),
         }
-    
-    def _extract_value(self, soup: BeautifulSoup, key: str) -> Optional[str]:
-        """Extract the value from a key-value pair"""
-        key_div = soup.find('div', class_='key', string=re.compile(re.escape(key)))
-        if key_div:
-            value_div = key_div.find_next_sibling('div', class_='value')
-            if value_div:
-                return value_div.get_text(strip=True)
-        return None
-    
-    def _extract_owner(self, soup: BeautifulSoup) -> Optional[str]:
-        """Extract the owner info"""
-        # Find the owner section
-        owner_section = soup.find('div', id='ownerSection')
-        if owner_section:
-            name_div = owner_section.find('div', class_='value')
-            if name_div:
-                return name_div.get_text(strip=True)
-        
-        # Alternative path
-        owner = self._extract_value(soup, "Owner Name:")
-        if owner:
-            return owner
-        
-        return None
-    
-    def _extract_goods_services(self, soup: BeautifulSoup) -> Optional[str]:
-        """Extract the Goods/Services info"""
-        # Method 1: the 'Goods/Services:' or 'For:' label
-        keys = [r'Goods/Services:', r'For:', r'International Class:']
-        
-        for key in keys:
-             gs_div = soup.find('div', class_='key', string=re.compile(key, re.IGNORECASE))
-             if gs_div:
-                 value_div = gs_div.find_next_sibling('div', class_='value')
-                 if value_div:
-                     text = value_div.get_text(strip=True)
-                     # With 'For:' it sometimes includes the class info too; clean that up
-                     return text[:500]
 
-        # Method 2: section ID
-        gs_section = soup.find('div', id='goodsServicesSection')
-        if gs_section:
-            value_div = gs_section.find('div', class_='value')
-            if value_div:
-                return value_div.get_text(strip=True)[:500]  # First 500 characters
-        
-        return None
-    
-    def _parse_date(self, date_str: str) -> Optional[str]:
-        """Convert a date string to ISO format"""
-        if not date_str:
+    @staticmethod
+    def _display_date(iso_date: Optional[str]) -> Optional[str]:
+        """'2026-07-18' -> 'Jul. 18, 2026' (the format the tweets use)."""
+        if not iso_date:
             return None
-        
-        date_str = date_str.strip()
-        
-        # Format: "Dec. 05, 2025" or "Nov. 17, 2025"
         try:
-            dt = datetime.strptime(date_str, "%b. %d, %Y")
-            return dt.strftime("%Y-%m-%d")
+            return datetime.strptime(iso_date, "%Y-%m-%d").strftime("%b. %d, %Y")
         except ValueError:
-            pass
-        
-        # Format: "December 05, 2025"
-        try:
-            dt = datetime.strptime(date_str, "%B %d, %Y")
-            return dt.strftime("%Y-%m-%d")
-        except ValueError:
-            pass
+            return iso_date
 
+    @staticmethod
+    def _mark_type(status: Dict) -> Optional[str]:
+        if status.get("trademark"):
+            return "Trademark"
+        if status.get("serviceMark"):
+            return "Service Mark"
         return None
 
-    def _extract_image_url(self, soup: BeautifulSoup) -> Optional[str]:
-        """Find the URL of the mark image"""
-        img = soup.find('img', id='markImage')
-        if img and img.get('src'):
-            src = img['src']
-            if src.startswith('http'):
-                return src
-            # If it is a relative path, make it a full URL (if needed)
-            return src
+    @staticmethod
+    def _owner_name(parties: Dict) -> Optional[str]:
+        """Name of the most recent owner.
+
+        Owners are grouped by party type (10 = original applicant,
+        20 = owner at publication, 30 = original registrant, ...); the
+        highest group is the latest one.
+        """
+        groups = parties.get("ownerGroups") or {}
+        for key in sorted(groups, key=lambda k: int(k) if str(k).isdigit() else -1, reverse=True):
+            for party in groups[key] or []:
+                name = (party.get("name") or "").strip()
+                if name:
+                    return name
         return None
+
+    @staticmethod
+    def _first_class(gs_list: List[Dict]) -> Optional[str]:
+        for item in gs_list:
+            code = item.get("primeClassCode")
+            if code:
+                return str(code)
+            for cls in item.get("internationalClasses") or []:
+                if cls.get("code"):
+                    return str(cls["code"])
+        return None
+
+    # ----- images -----
 
     def download_image(self, url: str, serial: str) -> Optional[str]:
-        """Download and save the image"""
-        if not url: return None
-        
+        """Download the mark drawing and return the local file name."""
+        if not url:
+            return None
+        self._rate_limit()
         try:
-            response = self.session.get(url, timeout=10)
-            if response.status_code == 200:
+            response = self.session.get(url, timeout=20)
+            if response.status_code == 200 and response.content:
                 filename = f"temp_{serial}.jpg"
                 with open(filename, 'wb') as f:
                     f.write(response.content)
                 return filename
-        except Exception as e:
+        except requests.RequestException as e:
             logger.error(f"Image download error {serial}: {e}")
-            
         return None
-    
+
+    # ----- discovery -----
+
+    def _highest_in_window(self, start: int) -> Optional[int]:
+        """Highest known serial among the 25 numbers starting at `start`."""
+        series_end = (start // SERIES_SIZE + 1) * SERIES_SIZE - 1
+        serials = [s for s in range(start, start + BATCH_SIZE) if s <= series_end]
+        found = self.fetch_batch(serials)
+        return max(int(tm["serial_number"]) for tm in found) if found else None
+
     def find_latest_serial(self) -> int:
-        """Find the latest valid serial number (binary search)"""
-        logger.info("En son serial numarası aranıyor...")
-        
-        low = self.state.get("highest_valid_serial", 99530000)
-        high = low + 50000  # A reasonable upper bound
-        
-        # Find the upper bound first
-        while self.fetch_trademark(high) is not None:
-            low = high
-            high += 10000
-        
-        # Binary search
-        while low < high - 1:
+        """Find the newest serial number, starting from the last one seen."""
+        logger.info("Looking for the latest serial number...")
+        low = int(self.state.get("highest_valid_serial", DEFAULT_SERIAL))
+
+        # Move on to the next series if the current one is finished.
+        next_series = NEXT_SERIES.get(low // SERIES_SIZE)
+        if next_series is not None and self._highest_in_window(next_series * SERIES_SIZE + 1) is not None:
+            logger.info(f"Serial numbers continue in series {next_series}")
+            low = next_series * SERIES_SIZE + 1
+
+        # Grow the step until nothing is found, then narrow down.
+        step = 1000
+        while self._highest_in_window(low + step) is not None:
+            low += step
+            step *= 2
+        high = low + step
+        while high - low > BATCH_SIZE:
             mid = (low + high) // 2
-            if self.fetch_trademark(mid) is not None:
+            if self._highest_in_window(mid) is not None:
                 low = mid
             else:
                 high = mid
-        
-        logger.info(f"En son geçerli serial: {low}")
-        self.state["highest_valid_serial"] = low
+        latest = self._highest_in_window(low) or low
+
+        logger.info(f"Latest serial: {latest}")
+        self.state["highest_valid_serial"] = latest
         self._save_state()
-        
-        return low
-    
-    def scan_new_trademarks(self, count: int = 100) -> List[Dict]:
-        """Scan for new trademarks"""
-        logger.info(f"Son {count} trademark taranıyor...")
-        
-        latest = self.find_latest_serial()
-        start = latest - count + 1
-        
-        trademarks = []
-        for serial in range(start, latest + 1):
-            tm = self.fetch_trademark(serial)
-            if tm:
-                trademarks.append(tm)
-                logger.info(f"✓ {serial}: {tm['mark_name'][:50] if tm['mark_name'] else 'N/A'}")
-        
-        self.state["last_scan_time"] = datetime.now().isoformat()
-        self._save_state()
-        
-        return trademarks
-    
-    def scan_range(self, start: int, end: int, workers: int = 3) -> List[Dict]:
-        """Scan the trademarks in a given range (parallel/safe)"""
-        import concurrent.futures
-        
-        logger.info(f"🚀 Taranıyor: {start} - {end} (Parallel Workers: {workers})")
-        
+        return latest
+
+    def scan_range(self, start: int, end: int, workers: int = 1) -> List[Dict]:
+        """Fetch every trademark between two serial numbers (inclusive).
+
+        `workers` is kept for compatibility; requests are sequential because
+        the API allows a limited number of requests per minute.
+        """
+        logger.info(f"Scanning {start} - {end}")
+        started = time.time()
+        trademarks: List[Dict] = []
         serials = list(range(start, end + 1))
-        trademarks = []
-        found_count = 0
-        start_time = time.time()
-        
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            # Future -> serial mapping
-            future_to_serial = {executor.submit(self.fetch_trademark, serial): serial for serial in serials}
-            
-            for i, future in enumerate(concurrent.futures.as_completed(future_to_serial)):
-                serial = future_to_serial[future]
-                try:
-                    tm = future.result()
-                    if tm:
-                        trademarks.append(tm)
-                        found_count += 1
-                        logger.info(f"✓ {serial}: {tm['mark_name'][:30]}")
-                    else:
-                        # logger.debug(f"✗ {serial}: Not found or error")
-                        pass
-                except Exception as exc:
-                    logger.error(f"Generate exception for {serial}: {exc}")
-                
-                # Progress log (every 10 items)
-                if (i + 1) % 10 == 0:
-                    elapsed = time.time() - start_time
-                    rate = (i + 1) / elapsed if elapsed > 0 else 0
-                    logger.info(f"İlerleme: {i+1}/{len(serials)} ({found_count} bulundu) - {rate:.2f}/s")
-        
-        # Sort the results (they can arrive out of order since it is parallel)
-        trademarks.sort(key=lambda x: int(x['serial_number']))
-        
-        elapsed = time.time() - start_time
-        logger.info(f"✅ Tamamlandı: {len(trademarks)} trademark, {elapsed:.1f}s")
-        
+        for i in range(0, len(serials), BATCH_SIZE):
+            trademarks.extend(self.fetch_batch(serials[i:i + BATCH_SIZE]))
+        trademarks.sort(key=lambda tm: int(tm["serial_number"]))
+        logger.info(f"Done: {len(trademarks)} trademarks in {time.time() - started:.1f}s")
         return trademarks
 
-    def scan_range_slow(self, start: int, end: int) -> List[Dict]:
-        """Old sequential scan (kept as a fallback)"""
-        logger.info(f"Taranıyor (yavaş): {start} - {end}")
-        
-        trademarks = []
-        for serial in range(start, end + 1):
-            tm = self.fetch_trademark(serial)
-            if tm:
-                trademarks.append(tm)
-                if len(trademarks) % 10 == 0:
-                    logger.info(f"İlerleme: {len(trademarks)} trademark bulundu")
-        
-        return trademarks
-    
-    def get_trademarks_since_last_scan(self) -> List[Dict]:
-        """Get the new trademarks since the last scan"""
-        last_serial = self.state.get("last_serial", 99530000)
+    def scan_new_trademarks(self, count: int = 100) -> List[Dict]:
+        """Fetch the latest `count` serial numbers."""
         latest = self.find_latest_serial()
-        
-        if latest <= last_serial:
-            logger.info("Yeni trademark yok")
+        trademarks = self.scan_range(latest - count + 1, latest)
+        self.state["last_scan_time"] = datetime.now().isoformat()
+        self._save_state()
+        return trademarks
+
+    def get_trademarks_since_last_scan(self) -> List[Dict]:
+        """Fetch what was filed since the previous call."""
+        last_serial = int(self.state.get("last_serial", DEFAULT_SERIAL))
+        latest = self.find_latest_serial()
+        if latest // SERIES_SIZE == last_serial // SERIES_SIZE and latest <= last_serial:
+            logger.info("No new trademarks")
             return []
-        
-        logger.info(f"Yeni trademark'lar taranıyor: {last_serial + 1} - {latest}")
+        if latest // SERIES_SIZE != last_serial // SERIES_SIZE:
+            last_serial = (latest // SERIES_SIZE) * SERIES_SIZE
         trademarks = self.scan_range(last_serial + 1, latest)
-        
         self.state["last_serial"] = latest
         self._save_state()
-        
         return trademarks
 
 
@@ -467,30 +377,7 @@ class TrademarkFilter:
         return interesting
 
 
-def test_scraper():
-    """Test the scraper"""
-    scraper = TSDRScraper(rate_limit_delay=0.5)
-    
-    # Test a single trademark
-    print("\n=== Tek Trademark Test ===")
-    tm = scraper.fetch_trademark(99530000)
-    if tm:
-        print(json.dumps(tm, indent=2, ensure_ascii=False))
-    
-    # Scan the last 20 trademarks
-    print("\n=== Son 20 Trademark ===")
-    trademarks = scraper.scan_new_trademarks(count=20)
-    
-    print(f"\nToplam: {len(trademarks)} trademark bulundu")
-    
-    # Filtering test
-    print("\n=== İlginç Olanlar ===")
-    interesting = TrademarkFilter.filter_interesting(trademarks)
-    for tm in interesting:
-        print(f"- {tm['mark_name']}: {tm.get('interest_reason', 'N/A')}")
-    
-    print(f"\nİlginç: {len(interesting)} / {len(trademarks)}")
-
-
 if __name__ == "__main__":
-    test_scraper()
+    scraper = TSDRScraper()
+    for tm in scraper.scan_new_trademarks(count=25):
+        print(f"{tm['serial_number']}  {tm['mark_name']}  ({tm['owner']})")

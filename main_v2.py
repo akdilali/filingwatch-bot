@@ -312,6 +312,10 @@ def get_trademarks_for_today() -> List[Dict]:
     else:
         # INCREMENTAL SCAN: find the gap
         diff = latest_serial - last_known_serial
+        # Serial numbers continue in another series (99 -> 50 in July 2026):
+        # everything in the new series is new.
+        if latest_serial // 1_000_000 != last_known_serial // 1_000_000:
+            diff = latest_serial % 1_000_000
         
         if diff > 0:
             print(f"\n📡 Incremental tarama: {last_known_serial} → {latest_serial}")

@@ -2,14 +2,15 @@ name: FilingWatch Bot (Daily)
 
 on:
   schedule:
-    # Run every 6 hours (06:00, 12:00, 18:00, 00:00 UTC)
-    # Note: GitHub Actions uses UTC.
-    - cron: '0 0,6,12,18 * * *'
+    # Run once a day at 12:00 UTC to stay inside the free Actions minutes
+    # of a private repository.
+    - cron: '0 12 * * *'
   workflow_dispatch: # Allow manual trigger
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write # Important for committing changes
 
@@ -35,14 +36,14 @@ jobs:
         X_ACCESS_TOKEN_SECRET: ${{ secrets.X_ACCESS_TOKEN_SECRET }}
         X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        USPTO_API_KEY: ${{ secrets.USPTO_API_KEY }}
       run: |
         # Ensure script is executable
         chmod +x run_bot.sh
         # Run the bot
         ./run_bot.sh
 
-    - name: Run Tech News (Techmeme - 18:00 UTC ~ 21:00 TRT)
-      if: github.event.schedule == '0 18 * * *' || github.event_name == 'workflow_dispatch'
+    - name: Run Tech News (Techmeme)
       env:
         X_API_KEY: ${{ secrets.X_API_KEY }}
         X_API_SECRET: ${{ secrets.X_API_SECRET }}
@@ -52,8 +53,7 @@ jobs:
       run: |
         python tech_news.py techmeme
 
-    - name: Run Tech News (Product Hunt - 06:00 UTC ~ 09:00 TRT)
-      if: github.event.schedule == '0 6 * * *' || github.event_name == 'workflow_dispatch'
+    - name: Run Tech News (Product Hunt)
       env:
         X_API_KEY: ${{ secrets.X_API_KEY }}
         X_API_SECRET: ${{ secrets.X_API_SECRET }}
@@ -63,8 +63,7 @@ jobs:
       run: |
         python tech_news.py producthunt
 
-    - name: Run Weekly Stats (Monday Only - 12:00 UTC ~ 07:00 AM EST)
-      if: github.event.schedule == '0 12 * * *' || github.event_name == 'workflow_dispatch'
+    - name: Run Weekly Stats (Monday only)
       env:
         X_API_KEY: ${{ secrets.X_API_KEY }}
         X_API_SECRET: ${{ secrets.X_API_SECRET }}
@@ -80,8 +79,7 @@ jobs:
           echo "Not Monday. Skipping report."
         fi
 
-    - name: Run Tech News (GitHub Check - 12:00 UTC ~ 15:00 TRT)
-      if: github.event.schedule == '0 12 * * *' || github.event_name == 'workflow_dispatch'
+    - name: Run Tech News (GitHub Trending)
       env:
         X_API_KEY: ${{ secrets.X_API_KEY }}
         X_API_SECRET: ${{ secrets.X_API_SECRET }}
@@ -91,7 +89,7 @@ jobs:
       run: |
         python tech_news.py github
 
-    - name: Run SEC Bot (Funding Alerts - Every 6 Hours)
+    - name: Run SEC Bot (Funding Alerts)
       env:
         X_API_KEY: ${{ secrets.X_API_KEY }}
         X_API_SECRET: ${{ secrets.X_API_SECRET }}
@@ -103,6 +101,11 @@ jobs:
 
     - name: Commit and Push changes (Persistence)
       run: |
+        # Keep the log small
+        if [ -f bot_scheduler.log ]; then
+          tail -n 2000 bot_scheduler.log > bot_scheduler.log.tmp && mv bot_scheduler.log.tmp bot_scheduler.log
+        fi
+
         git config --global user.name 'FilingWatch Bot'
         git config --global user.email 'bot@filingwatch.com'
         

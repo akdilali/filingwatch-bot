@@ -2,13 +2,13 @@
 
 A Python bot that watches new USPTO trademark filings, picks the most interesting ones and posts them to X. It also posts SEC funding alerts and a daily tech news digest.
 
-> **Status:** not running since April 2026. The code is published as a reference.
+> **Status:** posting is paused. The scan and scoring pipeline runs against the official USPTO TSDR API, but the X API no longer accepts posts without paid credits (HTTP 402), so the daily schedule is switched off.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    tsdr["USPTO TSDR"] --> scan["Incremental scan<br/>tsdr_scraper.py"]
+    tsdr["USPTO TSDR API"] --> scan["Incremental scan<br/>tsdr_scraper.py"]
     scan --> score["Scoring and filters<br/>main_v2.py, weird_filter.py"]
     score --> pick["Top filings,<br/>not posted before"]
     pick --> visual["Drawing or card image<br/>visuals.py"]
@@ -18,7 +18,7 @@ flowchart LR
     weekly --> post
 ```
 
-1. **Incremental scan** – `tsdr_scraper.py` finds the latest trademark serial number on USPTO TSDR, compares it with the last serial stored in `scraper_state.json` and fetches only the filings in between. Requests run in parallel with rate limiting and retries. If the bot has been offline for a long time, the catch-up is capped at the latest 2,000 filings.
+1. **Incremental scan** – `tsdr_scraper.py` reads new filings from the official USPTO TSDR API. It finds the latest trademark serial number, compares it with the last serial stored in the state file and fetches only the filings in between, 25 serial numbers per request and under the API limit of 60 requests per minute. If the bot has been offline for a long time, the catch-up is capped at the latest 2,000 filings.
 2. **Scoring** – `main_v2.py` gives each filing an importance score based on the owner (well-known companies), technology keywords and popular sectors. `weird_filter.py` flags unusual filings; at most one of those is posted per day.
 3. **Selection** – the top two filings per run are selected. Anything already listed in `posted_tweets.json` is skipped, so a filing is never posted twice.
 4. **Visuals** – if the filing has an official drawing it is downloaded; otherwise `visuals.py` renders a card image with Pillow.
@@ -32,7 +32,7 @@ flowchart LR
 
 ## Scheduling
 
-The bot ran on GitHub Actions every six hours. After each run the workflow committed the state files back to the repository, which gave the bot persistence without a database. The workflow is kept in `deploy/github-actions/daily_bot.yml` for reference; move it to `.github/workflows/` to enable it.
+The bot is built to run on GitHub Actions once a day. After each run the workflow commits the state files back to the repository, which gives the bot persistence without a database. The workflow is kept in `deploy/github-actions/daily_bot.yml` for reference; move it to `.github/workflows/` to enable it.
 
 ## Run locally
 
@@ -40,7 +40,7 @@ The bot ran on GitHub Actions every six hours. After each run the workflow commi
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # add your X API keys and OPENAI_API_KEY
+cp .env.example .env        # add your USPTO, X and OpenAI keys
 python main_v2.py preview   # show candidates without posting
 python main_v2.py run       # scan and post
 ```
@@ -56,4 +56,4 @@ python -m pytest
 
 ## Built with
 
-Python, Requests, BeautifulSoup, Tweepy, Pillow, OpenAI API, GitHub Actions
+Python, Requests, BeautifulSoup, USPTO TSDR API, Tweepy, Pillow, OpenAI API, GitHub Actions

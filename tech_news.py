@@ -40,7 +40,7 @@ class TechNewsBot:
             return None
 
     def generate_ai_news_hook(self, title: str, description: str) -> str:
-        """Techmeme için sivri dilli yorum"""
+        """Sharp-tongued commentary for Techmeme"""
         prompt = """
         Act as a snarky tech gossip columnist (like a mix of TechCrunch and a Twitter influencer).
         Write a very short, catchy tweet intro (max 150 chars) for this tech news.
@@ -55,7 +55,7 @@ class TechNewsBot:
         return self._generate_ai_hook(prompt, content)
 
     def generate_ai_product_hook(self, title: str, description: str) -> str:
-        """Product Hunt için analist yorumu"""
+        """Analyst commentary for Product Hunt"""
         prompt = """
         Act as a plugged-in product analyst.
         Write a short tweet intro (max 150 chars) explaining WHY this product matters.
@@ -70,14 +70,14 @@ class TechNewsBot:
         return self._generate_ai_hook(prompt, content)
 
     def scrape_techmeme(self):
-        """Techmeme ana manşeti çeker (RSS üzerinden)"""
+        """Fetches the Techmeme top headline (via RSS)"""
         url = "https://www.techmeme.com/feed.xml"
         try:
             import xml.etree.ElementTree as ET
             resp = requests.get(url, headers=self.headers, timeout=10)
             root = ET.fromstring(resp.content)
             
-            # İlk öğe her zaman manşettir
+            # The first item is always the headline
             item = root.find('./channel/item')
             if not item:
                 logger.error("Techmeme RSS boş.")
@@ -86,12 +86,12 @@ class TechNewsBot:
             title = item.find('title').text
             link = item.find('link').text
             
-            # Description HTML içeriyor, metni ayıklayalım
+            # The description contains HTML; extract the text
             description_html = item.find('description').text
             soup = BeautifulSoup(description_html, 'html.parser')
             clean_desc = soup.get_text().strip()
             
-            # Tweet Formatla
+            # Format the tweet
             # AI Fallback Logic
             ai_hook = self.generate_ai_news_hook(title, clean_desc)
             if ai_hook:
@@ -107,15 +107,15 @@ class TechNewsBot:
             return None
 
     def scrape_producthunt(self):
-        """Product Hunt günün ürününü çeker (RSS üzerinden)"""
+        """Fetches the Product Hunt product of the day (via RSS)"""
         url = "https://www.producthunt.com/feed"
         try:
             import xml.etree.ElementTree as ET
             resp = requests.get(url, headers=self.headers, timeout=10)
             root = ET.fromstring(resp.content)
             
-            # İlk öğe (En güncel/popüler)
-            # RSS namespace kullanabilir, basit find ile deneyelim
+            # First item (most recent/popular)
+            # The RSS may use a namespace; try a plain find
             item = root.find('./channel/item')
             if not item:
                 logger.error("Product Hunt RSS boş.")
@@ -125,7 +125,7 @@ class TechNewsBot:
             link = item.find('link').text
             description = item.find('description').text
             
-            # HTML tagleri temizle (basitçe)
+            # Strip HTML tags (naively)
             soup = BeautifulSoup(description, 'html.parser')
             clean_desc = soup.get_text().strip()
             
@@ -145,13 +145,13 @@ class TechNewsBot:
             return None
 
     def scrape_github_trending(self):
-        """GitHub Trending #1 reposunu çeker"""
+        """Fetches the #1 GitHub Trending repo"""
         url = "https://github.com/trending"
         try:
             resp = requests.get(url, headers=self.headers, timeout=10)
             soup = BeautifulSoup(resp.content, 'html.parser')
             
-            # İlk Article (Box-row)
+            # First article (Box-row)
             article = soup.find('article', class_='Box-row')
             if not article:
                 logger.error("GitHub Trending yapısı değişmiş.")
@@ -170,13 +170,13 @@ class TechNewsBot:
             p = article.find('p')
             desc = p.get_text().strip() if p else "No description."
             
-            # Stars Today (En sondaki span)
-            # Yapı: <span class="d-inline-block float-sm-right"> <svg>...</svg> 123 stars today </span>
-            # Basitçe metin içinde "stars today" arayalım
+            # Stars today (the last span)
+            # Structure: <span class="d-inline-block float-sm-right"> <svg>...</svg> 123 stars today </span>
+            # Simply look for "stars today" in the text
             all_text = article.get_text()
             stars_today = "Unknown"
             if "stars today" in all_text:
-                # Satırlara böl ve bul
+                # Split into lines and find it
                 for line in all_text.split('\n'):
                      if "stars today" in line:
                          stars_today = line.strip().replace(' stars today', '')
@@ -185,7 +185,7 @@ class TechNewsBot:
             # Tweet
             tweet = f"🔥 GITHUB TRENDING #1\n\n📦 {repo_name}\n⭐ {stars_today} stars today\n\n💡 {desc[:100]}...\n\n🔗 {link}\n\n#OpenSource"
             
-            # Dinamik Etiketler (İçeriğe göre)
+            # Dynamic tags (based on content)
             desc_lower = desc.lower()
             if any(x in desc_lower for x in ['llm', 'gpt', 'ai ', 'artificial intelligence', 'model', 'neural']):
                 tweet += " #AI"
@@ -216,16 +216,16 @@ class TechNewsBot:
             return
 
         if tweet_text:
-            # Tweet at
+            # Post the tweet
             try:
-                # post_tweet fonksiyonunu main_v2'den çağırıyoruz
-                # Not: post_tweet içinde 'print' var, loglama için yeterli.
+                # We call post_tweet from main_v2
+                # Note: post_tweet has a 'print' inside, which is enough for logging.
                 # Safe check for length
                 if len(tweet_text) > 280:
                     tweet_text = tweet_text[:277] + "..."
                     
                 logger.info(f"Tweetleniyor:\n{tweet_text}")
-                post_tweet(tweet_text) # Gerçek tweet
+                post_tweet(tweet_text) # Real tweet
             except Exception as e:
                 logger.error(f"Tweet atma hatası: {e}")
         else:

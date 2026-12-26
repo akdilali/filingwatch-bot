@@ -1,23 +1,23 @@
 #!/bin/bash
 
-# Proje klasörüne git (Bu yolun doğru olduğundan emin olun)
+# Go to the project folder (make sure this path is correct)
 cd "$(dirname "$0")"
 
-# Log dosyasına tarih at
+# Write the date to the log file
 echo "Starting bot run at $(date)" >> bot_scheduler.log
 
-# Virtual Environment aktif et
+# Activate the virtual environment
 if [ -d "venv" ]; then
     source venv/bin/activate
 elif [ -d ".venv" ]; then
     source .venv/bin/activate
 else
-    # Eğer venv yoksa global python kullanmayı dene veya hata ver
+    # If there is no venv, try the global python or fail
     echo "Virtual environment not found!" >> bot_scheduler.log
 fi
 
-# Botu çalıştır (Tweet atma modunda)
-# Eğer sadece preview istiyorsanız 'run' yerine 'preview' yazın
+# Run the bot (in tweeting mode)
+# If you only want a preview, use 'preview' instead of 'run'
 python3 -u main_v2.py run | tee -a bot_scheduler.log
 
 echo "Bot run finished at $(date)" >> bot_scheduler.log

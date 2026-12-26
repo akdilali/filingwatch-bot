@@ -33,6 +33,15 @@ python main_v2.py preview   # show candidates without posting
 python main_v2.py run       # scan and post
 ```
 
+## Tests
+
+The scoring rules and the unusual-filing filter are covered by unit tests, which also run on GitHub Actions.
+
+```bash
+pip install pytest
+python -m pytest
+```
+
 ## Built with
 
 Python, Requests, BeautifulSoup, Tweepy, Pillow, OpenAI API, GitHub Actions

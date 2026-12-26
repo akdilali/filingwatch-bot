@@ -1,25 +1,25 @@
 #!/bin/bash
 
-# Proje dizinine git (Cron için kritik)
+# Go to the project directory (critical for cron)
 cd "$(dirname "$0")"
 
-# Log dosyası
+# Log file
 LOG_FILE="bot_scheduler.log"
 
 echo "==========================================" >> $LOG_FILE
 echo "📅 WEEKLY RUN STARTED: $(date)" >> $LOG_FILE
 
-# .env dosyasını güvenli yükle (export hatalarını önle)
+# Load the .env file safely (avoids export errors)
 if [ -f .env ]; then
     set -a
     source .env
     set +a
 fi
 
-# Sanal ortamı aktif et
+# Activate the virtual environment
 source .venv/bin/activate
 
-# Botu 'stats-weekly' modunda çalıştır - Çıktıyı loga ekle
+# Run the bot in 'stats-weekly' mode - append the output to the log
 python main_v2.py stats-weekly >> $LOG_FILE 2>&1
 
 echo "🏁 WEEKLY RUN FINISHED: $(date)" >> $LOG_FILE

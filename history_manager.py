@@ -18,7 +18,7 @@ class HistoryManager:
                 json.dump({"trademarks": [], "last_updated": None}, f)
 
     def load_history(self) -> List[Dict]:
-        """Tüm geçmişi yükle"""
+        """Load the full history"""
         try:
             with open(self.filename, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -28,7 +28,7 @@ class HistoryManager:
             return []
 
     def append_to_history(self, new_trademarks: List[Dict]):
-        """Yeni trademarkları geçmişe ekle (Duplicate kontrolü ile)"""
+        """Append new trademarks to the history (with duplicate check)"""
         if not new_trademarks:
             return
 
@@ -40,14 +40,14 @@ class HistoryManager:
         except Exception:
             current_data = []
 
-        # Mevcut Serial numaralarını bir set'e al (Hızlı kontrol için)
+        # Put the existing serial numbers in a set (for fast lookup)
         existing_serials = {tm.get('serial_number') for tm in current_data if tm.get('serial_number')}
         
         added_count = 0
         for tm in new_trademarks:
             serial = tm.get('serial_number')
             if serial and serial not in existing_serials:
-                # Sadece gerekli alanları sakla (Disk tasarrufu)
+                # Store only the needed fields (saves disk space)
                 clean_tm = {
                     'serial_number': serial,
                     'mark_name': tm.get('mark_name'),
@@ -61,7 +61,7 @@ class HistoryManager:
                 existing_serials.add(serial)
                 added_count += 1
         
-        # Dosyayı güncelle
+        # Update the file
         if added_count > 0:
             try:
                 with open(self.filename, 'w', encoding='utf-8') as f:
@@ -77,13 +77,13 @@ class HistoryManager:
             logging.info("📚 History: Eklenecek yeni kayıt yok (Hepsi mevcut).")
 
     def get_recent_data(self, days: int = 7) -> List[Dict]:
-        """Son X günün verisini getir"""
+        """Return the data from the last X days"""
         all_data = self.load_history()
         cutoff_date = datetime.now() - timedelta(days=days)
         
         recent = []
         for tm in all_data:
-            # scanned_at'e göre filtrele (daha güvenilir)
+            # Filter by scanned_at (more reliable)
             scanned_str = tm.get('scanned_at')
             if scanned_str:
                 try:

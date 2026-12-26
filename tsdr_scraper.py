@@ -1,6 +1,6 @@
 """
 TSDR (Trademark Status & Document Retrieval) Scraper
-Gerçek zamanlı USPTO trademark verisi çeker
+Fetches near real-time USPTO trademark data
 """
 
 import requests
@@ -30,7 +30,7 @@ STATE_FILE = "scraper_state.json"
 
 
 class TSDRScraper:
-    """USPTO TSDR Scraper - Gerçek zamanlı trademark verisi"""
+    """USPTO TSDR Scraper - near real-time trademark data"""
     
     # User Agents to rotate
     USER_AGENTS = [
@@ -60,7 +60,7 @@ class TSDRScraper:
         logger.debug(f"New session created with UA: {ua[:30]}...")
         
     def _load_state(self) -> dict:
-        """Scraper durumunu yükle"""
+        """Load the scraper state"""
         if os.path.exists(STATE_FILE):
             try:
                 with open(STATE_FILE, 'r') as f:
@@ -68,25 +68,25 @@ class TSDRScraper:
             except:
                 pass
         return {
-            "last_serial": 99530000,  # Başlangıç noktası
+            "last_serial": 99530000,  # Starting point
             "highest_valid_serial": 99530000,
             "last_scan_time": None
         }
     
     def _save_state(self):
-        """Scraper durumunu kaydet"""
+        """Save the scraper state"""
         with open(STATE_FILE, 'w') as f:
             json.dump(self.state, f, indent=2)
     
     def _rate_limit(self):
-        """Rate limiting - USPTO'yu aşırı yüklemeden"""
+        """Rate limiting - without overloading USPTO"""
         elapsed = time.time() - self.last_request_time
         if elapsed < self.rate_limit_delay:
             time.sleep(self.rate_limit_delay - elapsed)
         self.last_request_time = time.time()
     
     def fetch_trademark(self, serial: int, retries: int = 3) -> Optional[Dict]:
-        """Tek bir trademark'ın detaylarını çek (Retry mekanizmalı)"""
+        """Fetch the details of a single trademark (with retries)"""
         
         for attempt in range(retries + 1):
             self._rate_limit()
@@ -130,24 +130,24 @@ class TSDRScraper:
         return None
     
     def _parse_trademark_page(self, html: str, serial: int) -> Optional[Dict]:
-        """TSDR HTML sayfasını parse et"""
+        """Parse the TSDR HTML page"""
         soup = BeautifulSoup(html, 'html.parser')
         
-        # Mark adını bul
+        # Find the mark name
         mark_name = self._extract_value(soup, "Mark Literal Elements:")
         if not mark_name:
             mark_name = self._extract_value(soup, "Mark:")
         
         if not mark_name:
-            return None  # Geçersiz/boş trademark
+            return None  # Invalid/empty trademark
         
-        # Diğer alanları çek
+        # Extract the other fields
         filing_date = self._extract_value(soup, "Application Filing Date:")
         status = self._extract_value(soup, "Status:")
         status_date = self._extract_value(soup, "Status Date:")
         mark_type = self._extract_value(soup, "Mark Type:")
         
-        # Owner bilgisi
+        # Owner info
         owner = self._extract_owner(soup)
         
         # Goods/Services
@@ -180,7 +180,7 @@ class TSDRScraper:
         }
     
     def _extract_value(self, soup: BeautifulSoup, key: str) -> Optional[str]:
-        """Key-value pair'den value'yu çıkar"""
+        """Extract the value from a key-value pair"""
         key_div = soup.find('div', class_='key', string=re.compile(re.escape(key)))
         if key_div:
             value_div = key_div.find_next_sibling('div', class_='value')
@@ -189,15 +189,15 @@ class TSDRScraper:
         return None
     
     def _extract_owner(self, soup: BeautifulSoup) -> Optional[str]:
-        """Owner bilgisini çıkar"""
-        # Owner section'ını bul
+        """Extract the owner info"""
+        # Find the owner section
         owner_section = soup.find('div', id='ownerSection')
         if owner_section:
             name_div = owner_section.find('div', class_='value')
             if name_div:
                 return name_div.get_text(strip=True)
         
-        # Alternatif yol
+        # Alternative path
         owner = self._extract_value(soup, "Owner Name:")
         if owner:
             return owner
@@ -205,8 +205,8 @@ class TSDRScraper:
         return None
     
     def _extract_goods_services(self, soup: BeautifulSoup) -> Optional[str]:
-        """Goods/Services bilgisini çıkar"""
-        # 1. Yöntem: 'Goods/Services:' veya 'For:' label'ı
+        """Extract the Goods/Services info"""
+        # Method 1: the 'Goods/Services:' or 'For:' label
         keys = [r'Goods/Services:', r'For:', r'International Class:']
         
         for key in keys:
@@ -215,26 +215,26 @@ class TSDRScraper:
                  value_div = gs_div.find_next_sibling('div', class_='value')
                  if value_div:
                      text = value_div.get_text(strip=True)
-                     # Eğer 'For:' ise bazen class bilgisini de içerir, temizleyelim
+                     # With 'For:' it sometimes includes the class info too; clean that up
                      return text[:500]
 
-        # 2. Yöntem: Section ID
+        # Method 2: section ID
         gs_section = soup.find('div', id='goodsServicesSection')
         if gs_section:
             value_div = gs_section.find('div', class_='value')
             if value_div:
-                return value_div.get_text(strip=True)[:500]  # İlk 500 karakter
+                return value_div.get_text(strip=True)[:500]  # First 500 characters
         
         return None
     
     def _parse_date(self, date_str: str) -> Optional[str]:
-        """Tarih string'ini ISO formatına çevir"""
+        """Convert a date string to ISO format"""
         if not date_str:
             return None
         
         date_str = date_str.strip()
         
-        # Format: "Dec. 05, 2025" veya "Nov. 17, 2025"
+        # Format: "Dec. 05, 2025" or "Nov. 17, 2025"
         try:
             dt = datetime.strptime(date_str, "%b. %d, %Y")
             return dt.strftime("%Y-%m-%d")
@@ -251,18 +251,18 @@ class TSDRScraper:
         return None
 
     def _extract_image_url(self, soup: BeautifulSoup) -> Optional[str]:
-        """Marka görselinin URL'sini bul"""
+        """Find the URL of the mark image"""
         img = soup.find('img', id='markImage')
         if img and img.get('src'):
             src = img['src']
             if src.startswith('http'):
                 return src
-            # Relative path ise full URL yap (Gerekirse)
+            # If it is a relative path, make it a full URL (if needed)
             return src
         return None
 
     def download_image(self, url: str, serial: str) -> Optional[str]:
-        """Görseli indir ve kaydet"""
+        """Download and save the image"""
         if not url: return None
         
         try:
@@ -278,13 +278,13 @@ class TSDRScraper:
         return None
     
     def find_latest_serial(self) -> int:
-        """En son geçerli serial numarasını bul (binary search)"""
+        """Find the latest valid serial number (binary search)"""
         logger.info("En son serial numarası aranıyor...")
         
         low = self.state.get("highest_valid_serial", 99530000)
-        high = low + 50000  # Makul bir üst sınır
+        high = low + 50000  # A reasonable upper bound
         
-        # Önce üst sınırı bul
+        # Find the upper bound first
         while self.fetch_trademark(high) is not None:
             low = high
             high += 10000
@@ -304,7 +304,7 @@ class TSDRScraper:
         return low
     
     def scan_new_trademarks(self, count: int = 100) -> List[Dict]:
-        """Yeni trademark'ları tara"""
+        """Scan for new trademarks"""
         logger.info(f"Son {count} trademark taranıyor...")
         
         latest = self.find_latest_serial()
@@ -323,7 +323,7 @@ class TSDRScraper:
         return trademarks
     
     def scan_range(self, start: int, end: int, workers: int = 3) -> List[Dict]:
-        """Belirli bir aralıktaki trademark'ları tara (Parallel/Safe)"""
+        """Scan the trademarks in a given range (parallel/safe)"""
         import concurrent.futures
         
         logger.info(f"🚀 Taranıyor: {start} - {end} (Parallel Workers: {workers})")
@@ -334,7 +334,7 @@ class TSDRScraper:
         start_time = time.time()
         
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-            # Future -> Serial haritalaması
+            # Future -> serial mapping
             future_to_serial = {executor.submit(self.fetch_trademark, serial): serial for serial in serials}
             
             for i, future in enumerate(concurrent.futures.as_completed(future_to_serial)):
@@ -351,13 +351,13 @@ class TSDRScraper:
                 except Exception as exc:
                     logger.error(f"Generate exception for {serial}: {exc}")
                 
-                # Progress log (Her 10 işlemde bir)
+                # Progress log (every 10 items)
                 if (i + 1) % 10 == 0:
                     elapsed = time.time() - start_time
                     rate = (i + 1) / elapsed if elapsed > 0 else 0
                     logger.info(f"İlerleme: {i+1}/{len(serials)} ({found_count} bulundu) - {rate:.2f}/s")
         
-        # Sonuçları sırala (Parallel olduğu için karışık gelebilir)
+        # Sort the results (they can arrive out of order since it is parallel)
         trademarks.sort(key=lambda x: int(x['serial_number']))
         
         elapsed = time.time() - start_time
@@ -366,7 +366,7 @@ class TSDRScraper:
         return trademarks
 
     def scan_range_slow(self, start: int, end: int) -> List[Dict]:
-        """Eski sıralı tarama (yedek olarak)"""
+        """Old sequential scan (kept as a fallback)"""
         logger.info(f"Taranıyor (yavaş): {start} - {end}")
         
         trademarks = []
@@ -380,7 +380,7 @@ class TSDRScraper:
         return trademarks
     
     def get_trademarks_since_last_scan(self) -> List[Dict]:
-        """Son taradan bu yana yeni trademark'ları al"""
+        """Get the new trademarks since the last scan"""
         last_serial = self.state.get("last_serial", 99530000)
         latest = self.find_latest_serial()
         
@@ -397,11 +397,11 @@ class TSDRScraper:
         return trademarks
 
 
-# Filtreleme fonksiyonları
+# Filtering functions
 class TrademarkFilter:
-    """Trademark filtreleme sınıfı"""
+    """Trademark filtering class"""
     
-    # İlginç şirketler
+    # Interesting companies
     INTERESTING_OWNERS = [
         "apple", "google", "meta", "microsoft", "amazon", "nvidia", "tesla",
         "openai", "anthropic", "alphabet", "facebook", "instagram", "whatsapp",
@@ -410,9 +410,9 @@ class TrademarkFilter:
         "coinbase", "binance", "palantir", "snowflake", "databricks", "figma"
     ]
     
-    # İlginç keyword'ler (tam kelime olarak aranacak)
+    # Interesting keywords (matched as whole words)
     INTERESTING_KEYWORDS = [
-        " ai ", " ai", "ai ", "-ai", "ai-",  # AI kelimeleri
+        " ai ", " ai", "ai ", "-ai", "ai-",  # AI terms
         "gpt", "llm", "neural", "quantum", "blockchain", "crypto", "nft",
         "metaverse", "robot", "autonomous", "drone",
         "chatbot", "copilot", "autopilot", "self-driving", "machine learning",
@@ -420,36 +420,36 @@ class TrademarkFilter:
         "artificial intelligence", "smart", "bot", "assistant", "vision pro"
     ]
     
-    # Büyük international class'lar (tech/software)
+    # Major international classes (tech/software)
     INTERESTING_CLASSES = ["009", "035", "042", "038", "041"]  # Software, business, tech
     
     @classmethod
     def is_interesting(cls, trademark: Dict) -> tuple[bool, str]:
-        """Trademark ilginç mi kontrol et, neden ilginç olduğunu döndür"""
+        """Check whether a trademark is interesting and return the reason why"""
         
         mark_name = (trademark.get("mark_name") or "").lower()
         owner = (trademark.get("owner") or "").lower()
         goods = (trademark.get("goods_services") or "").lower()
         int_class = trademark.get("international_class") or ""
         
-        # Owner kontrolü
+        # Owner check
         for company in cls.INTERESTING_OWNERS:
             if company in owner:
                 return True, f"🏢 {company.title()} şirketinden"
         
-        # Keyword kontrolü (mark name'de)
+        # Keyword check (in the mark name)
         for keyword in cls.INTERESTING_KEYWORDS:
             if keyword in mark_name:
                 return True, f"🔑 '{keyword}' keyword'ü içeriyor"
         
-        # Keyword kontrolü (goods/services'de)
+        # Keyword check (in goods/services)
         for keyword in cls.INTERESTING_KEYWORDS:
             if keyword in goods:
                 return True, f"📦 '{keyword}' ürün/hizmetinde"
         
-        # Class kontrolü
+        # Class check
         if int_class in cls.INTERESTING_CLASSES:
-            # Sadece class yeterli değil, en az bir ilginç özellik daha olmalı
+            # The class alone is not enough; at least one more interesting trait is required
             if len(mark_name) <= 3 or any(c.isdigit() for c in mark_name):
                 return True, f"🏷️ Tech class ({int_class}) + kısa/unique isim"
         
@@ -457,7 +457,7 @@ class TrademarkFilter:
     
     @classmethod
     def filter_interesting(cls, trademarks: List[Dict]) -> List[Dict]:
-        """İlginç trademark'ları filtrele"""
+        """Filter the interesting trademarks"""
         interesting = []
         for tm in trademarks:
             is_interesting, reason = cls.is_interesting(tm)
@@ -468,22 +468,22 @@ class TrademarkFilter:
 
 
 def test_scraper():
-    """Scraper'ı test et"""
+    """Test the scraper"""
     scraper = TSDRScraper(rate_limit_delay=0.5)
     
-    # Tek bir trademark test et
+    # Test a single trademark
     print("\n=== Tek Trademark Test ===")
     tm = scraper.fetch_trademark(99530000)
     if tm:
         print(json.dumps(tm, indent=2, ensure_ascii=False))
     
-    # Son 20 trademark'ı tara
+    # Scan the last 20 trademarks
     print("\n=== Son 20 Trademark ===")
     trademarks = scraper.scan_new_trademarks(count=20)
     
     print(f"\nToplam: {len(trademarks)} trademark bulundu")
     
-    # Filtreleme test
+    # Filtering test
     print("\n=== İlginç Olanlar ===")
     interesting = TrademarkFilter.filter_interesting(trademarks)
     for tm in interesting:

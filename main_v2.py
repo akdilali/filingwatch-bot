@@ -2,10 +2,10 @@
 FilingWatch v2.1 - USPTO Trademark Filing Bot
 # SYNTAX FIX VERIFIED: 2025-12-14 23:45 
 ============================================
-- TSDR Scraping ile gerçek zamanlı veri (1-2 gün gecikme)
-- Günlük cache - aynı gün tekrar indirmez
-- Akıllı filtreleme - sıkıcıları çıkarır, ilginçleri önceliklendirir
-- Günde 3-4 tweet için optimize edilmiş
+- Near real-time data via TSDR scraping (1-2 day delay)
+- Daily cache - no re-downloading within the same day
+- Smart filtering - drops the boring ones, prioritizes the interesting ones
+- Tuned for 3-4 tweets per day
 """
 
 import os
@@ -207,35 +207,35 @@ KNOWN_TICKERS = {
     "ROBLOX": "$RBLX"
 }
 
-# Dosyalar
-DAILY_CACHE_FILE = "daily_cache.json"  # Günlük cache
-POSTED_FILE = "posted_tweets.json"     # Atılan tweetler
-STATE_FILE = "bot_state.json"          # Bot durumu
+# Files
+DAILY_CACHE_FILE = "daily_cache.json"  # Daily cache
+POSTED_FILE = "posted_tweets.json"     # Posted tweets
+STATE_FILE = "bot_state.json"          # Bot state
 
-# Rate limit - Daha hızlı çekmek için düşürdük (USPTO'yu zorlamayalım ama)
-RATE_LIMIT_DELAY = 0.15  # 0.15 saniye = ~7 istek/saniye
-MAX_TWEETS_PER_RUN = 2   # Her çalışmada max 2 tweet (User isteği)
+# Rate limit - lowered for faster fetching (without hammering USPTO)
+RATE_LIMIT_DELAY = 0.15  # 0.15 seconds = ~7 requests/second
+MAX_TWEETS_PER_RUN = 2   # Max 2 tweets per run (user request)
 
 
-# ============== GÜNLÜK CACHE ==============
+# ============== DAILY CACHE ==============
 
 def get_today_str() -> str:
-    """Bugünün tarihini YYYY-MM-DD formatında döndür"""
+    """Return today's date in YYYY-MM-DD format"""
     return date.today().isoformat()
 
 
 def load_daily_cache() -> Dict:
-    """Günlük cache'i yükle - last_serial'ı her zaman koru!"""
+    """Load the daily cache - always preserve last_serial!"""
     try:
         if os.path.exists(DAILY_CACHE_FILE):
             with open(DAILY_CACHE_FILE, 'r', encoding='utf-8') as f:
                 cache = json.load(f)
-                # Bugünün cache'i mi kontrol et
+                # Check whether the cache is from today
                 if cache.get('date') == get_today_str():
                     logging.info(f"📦 Cache yüklendi: {len(cache.get('trademarks', []))} trademark")
                     return cache
                 else:
-                    # Yeni gün ama last_serial'ı koru!
+                    # New day, but keep last_serial!
                     old_serial = cache.get('last_serial')
                     logging.info(f"📅 Cache eski, yeni gün - son serial {old_serial}'den devam edilecek")
                     return {'date': None, 'trademarks': [], 'last_serial': old_serial}
@@ -246,7 +246,7 @@ def load_daily_cache() -> Dict:
 
 
 def save_daily_cache(trademarks: List[Dict], last_serial: int):
-    """Günlük cache'i kaydet"""
+    """Save the daily cache"""
     try:
         cache = {
             'date': get_today_str(),
@@ -263,39 +263,39 @@ def save_daily_cache(trademarks: List[Dict], last_serial: int):
 
 def get_trademarks_for_today() -> List[Dict]:
     """
-    Bugünkü trademark'ları al - AKILLI TARAMA (Incremental)
+    Get today's trademarks - SMART SCAN (incremental)
     
-    1. Cache'i yükle (varsa)
-    2. USPTO'dan en son serial'i kontrol et
-    3. Cache'deki son serial ile USPTO arasındaki farkı kapat
-    4. Sadece YENİ olanları listeye ve cache'e ekle
+    1. Load the cache (if any)
+    2. Check the latest serial on USPTO
+    3. Close the gap between the last cached serial and USPTO
+    4. Add only the NEW ones to the list and the cache
     """
     cache = load_daily_cache()
     cached_trademarks = []
     last_known_serial = None
 
-    # Cache varsa yükle
+    # Load the cache if present
     if cache.get('date') == get_today_str():
         cached_trademarks = cache.get('trademarks', [])
         last_known_serial = cache.get('last_serial')
         print(f"📦 Cache'de {len(cached_trademarks)} kayıt var (Son serial: {last_known_serial})")
     else:
-        # Cache yoksa veya tarih eskiyse last_serial'ı koru (dünden kalan) ama listeyi sıfırla
+        # No cache or stale date: keep last_serial (from yesterday) but reset the list
         last_known_serial = cache.get('last_serial')
         print(f"🔄 Günlük liste sıfır (Dünden kalan serial: {last_known_serial})")
 
-    # TSDR Scraper Başlat
+    # Start the TSDR scraper
     scraper = TSDRScraper(rate_limit_delay=RATE_LIMIT_DELAY)
     
-    # Şu anki en son serial kaç?
+    # What is the latest serial right now?
     latest_serial = scraper.find_latest_serial()
     
     # Initialize History Manager
     history_manager = HistoryManager()
 
-    # Eğer hiç last_known yoksa (ilk kurulum), simülasyon için son 200'ü al
+    # If there is no last_known at all (first setup), take the last 200 as a simulation
     if not last_known_serial:
-        # İLK ÇALIŞMA: Son 200 serial'ı tara (~3 saatlik güncel veri)
+        # FIRST RUN: scan the last 200 serials (~3 hours of recent data)
         INITIAL_SERIAL_RANGE = 200
         start_serial = latest_serial - INITIAL_SERIAL_RANGE
         print(f"\n📡 İlk tarama (Sıfırdan): {start_serial} → {latest_serial}")
@@ -306,18 +306,18 @@ def get_trademarks_for_today() -> List[Dict]:
         if new_trademarks:
             history_manager.append_to_history(new_trademarks)
         
-        # Hepsini ekle
+        # Add them all
         cached_trademarks.extend(new_trademarks)
         
     else:
-        # INCREMENTAL TARAMA: Aradaki farkı bul
+        # INCREMENTAL SCAN: find the gap
         diff = latest_serial - last_known_serial
         
         if diff > 0:
             print(f"\n📡 Incremental tarama: {last_known_serial} → {latest_serial}")
             print(f"🆕 {diff} yeni başvuru var, taranıyor...")
             
-            # Güvenlik: Çok fazlaysa sınır koy (örn: 2000 - yaklaşık 1 günlük veri)
+            # Safety: cap it if the gap is too large (e.g. 2000 - roughly 1 day of data)
             MAX_CATCHUP = 2000
             if diff > MAX_CATCHUP:
                  print(f"⚠️ Çok fazla fark ({diff}), güvenlik için son {MAX_CATCHUP} başvuru taranacak (Max 1 Gün)")
@@ -329,57 +329,57 @@ def get_trademarks_for_today() -> List[Dict]:
             if new_trademarks:
                 history_manager.append_to_history(new_trademarks)
             
-            # Yenileri ekle
+            # Add the new ones
             if new_trademarks:
                 cached_trademarks.extend(new_trademarks)
                 print(f"✅ {len(new_trademarks)} yeni trademark eklendi.")
         else:
             print("😴 Yeni başvuru yok, her şey güncel.")
     
-    # Cache'i güncelle
+    # Update the cache
     if cached_trademarks:
-        # En büyük serial'ı bul (garanti olsun)
+        # Find the highest serial (to be safe)
         all_serials = [int(tm.get('serial_number', 0)) for tm in cached_trademarks]
         final_last_serial = max(all_serials) if all_serials else latest_serial
         save_daily_cache(cached_trademarks, final_last_serial)
     else:
-        # Hiçbir şey yoksa bile latest_serial'ı kaydet ki bir dahakine baştan başlamasın
+        # Even with nothing found, save latest_serial so the next run doesn't start over
         save_daily_cache([], latest_serial)
         
     return cached_trademarks
 
 
-# ============== FİLTRELEME ==============
+# ============== FILTERING ==============
 
-# 🔴 SIKICI - Bunları çıkar
+# 🔴 BORING - drop these
 BORING_PATTERNS = [
-    # Eğitim
+    # Education
     'elementary school', 'high school', 'middle school', 'university', 'college', 'academy',
-    # Din
+    # Religion
     'church', 'ministry', 'chapel', 'cathedral', 'baptist', 'methodist', 'lutheran',
-    # Kurumsal sıkıcı
+    # Boring institutional
     'foundation', 'association', 'society', 'federation', 'council', 'committee',
-    # Hukuk
+    # Legal
     'law office', 'law firm', 'attorney', 'legal services', 'lawyers', 'law group',
-    # Emlak
+    # Real estate
     'realty', 'real estate', 'properties', 'mortgage', 'title company', 'homes',
-    # Finans sıkıcı
+    # Boring finance
     'insurance', 'accounting', 'tax service', 'bookkeeping', 'cpa',
-    # Danışmanlık
+    # Consulting
     'consulting group', 'advisory', 'management consulting', 'solutions group',
-    # Yatırım
+    # Investment
     'holdings', 'investments', 'capital group', 'asset management', 'equity',
-    # Cenaze
+    # Funeral
     'funeral', 'cemetery', 'memorial', 'mortuary',
-    # Ev hizmetleri
+    # Home services
     'plumbing', 'hvac', 'roofing', 'landscaping', 'lawn care', 'pest control',
-    # Sağlık sıkıcı
+    # Boring healthcare
     'dental', 'dentistry', 'orthodontic', 'chiropractic', 'physical therapy',
 ]
 
-# 🟢 İLGİNÇ - Bunlara öncelik ver
+# 🟢 INTERESTING - prioritize these
 INTERESTING_PATTERNS = [
-    # Tech/AI - En önemli
+    # Tech/AI - most important
     ' ai', 'ai ', '-ai', 'a.i.', 'gpt', 'llm', 'neural', 'quantum',
     'cyber', 'crypto', 'bitcoin', 'ethereum', 'nft', 'web3', 'defi',
     'blockchain', 'metaverse', 'virtual reality', 'vr', 'augmented',
@@ -410,7 +410,7 @@ INTERESTING_PATTERNS = [
 
 # 🟢 SCORE WEIGHTS
 SCORE_RULES = {
-    'known_company': 50,    # Apple, Google vs
+    'known_company': 50,    # Apple, Google, etc.
     'ai_keyword': 25,       # AI, GPT, Neural
     'tech_keyword': 15,     # Crypto, Cloud, Cyber
     'cool_keyword': 10,     # Game, Vibe, Zen
@@ -424,7 +424,7 @@ TECH_CLASSES = ['009', '035', '036', '038', '041', '042']
 
 def calculate_importance_score(tm: Dict) -> tuple[int, List[str]]:
     """
-    Trademark'a puan ver
+    Score a trademark
     Returns: (score, reasons)
     """
     score = 0
@@ -435,28 +435,28 @@ def calculate_importance_score(tm: Dict) -> tuple[int, List[str]]:
     goods = (tm.get('goods_services') or '').lower()
     int_class = str(tm.get('international_class', '')).zfill(3)
     
-    # 0. Geçersiz isimler
+    # 0. Invalid names
     if not name or name == 'none' or len(name) < 2:
         return -999, ['❌ Geçersiz isim']
     
-    # 1. Bilinen Şirketler (+50)
+    # 1. Known companies (+50)
     for company in KNOWN_COMPANIES:
-        # Regex ile tam kelime eşleşmesi (örn: "Intel" -> "Intelligent" eşleşmesin)
+        # Whole-word regex match (e.g. "Intel" must not match "Intelligent")
         pattern = r'\b' + re.escape(company.lower()) + r'\b'
         if re.search(pattern, owner):
             score += SCORE_RULES['known_company']
             reasons.append(f"🏢 {company.title()}")
             break
             
-    # 2. Sıkıcı mı? (-100)
+    # 2. Boring? (-100)
     for pattern in BORING_PATTERNS:
         if pattern in name or pattern in owner:
             score += SCORE_RULES['boring_match']
             reasons.append(f"❌ {pattern}")
-            return score, reasons # Direkt dön, boşa işlem yapma
+            return score, reasons # Return right away, skip the wasted work
     
     # 3. AI Keywords (+25)
-    # Regex ile tam kelime kontrolü (Cleaner AIR vs AI karışmaması için)
+    # Whole-word regex check (so Cleaner AIR is not confused with AI)
     ai_keywords = ['ai', 'gpt', 'llm', 'neural', 'machine learning', 'deep learning']
     for kw in ai_keywords:
         pattern = r'\b' + re.escape(kw) + r'\b'
@@ -486,7 +486,7 @@ def calculate_importance_score(tm: Dict) -> tuple[int, List[str]]:
         score += SCORE_RULES['tech_class']
         reasons.append(f"🏷️ Tech Class ({int_class})")
         
-    # 7. Kısa İsim (+5)
+    # 7. Short name (+5)
     if len(name) <= 5 and name.isalpha():
         score += SCORE_RULES['short_name']
         reasons.append("📝 Short Name")
@@ -496,9 +496,9 @@ def calculate_importance_score(tm: Dict) -> tuple[int, List[str]]:
 
 def filter_and_select(trademarks: List[Dict], max_tweets: int = 4) -> List[Dict]:
     """
-    Puanlama sistemine göre en iyileri seç + 1 Tane Weird Candidate (Opsiyonel)
+    Pick the best by score + 1 weird candidate (optional)
     """
-    # Daha önce paylaşılanları yükle
+    # Load the ones already posted
     posted = load_posted()
     posted_serials = set(posted.get('serial_numbers', []))
     
@@ -508,7 +508,7 @@ def filter_and_select(trademarks: List[Dict], max_tweets: int = 4) -> List[Dict]
     weird_filter = WeirdFilter()
     weird_candidate = None
     
-    # Son atılan weird tweet zamanını kontrol et
+    # Check when the last weird tweet was posted
     last_weird_time_str = posted.get('last_weird_time')
     can_post_weird = True
     
@@ -519,7 +519,7 @@ def filter_and_select(trademarks: List[Dict], max_tweets: int = 4) -> List[Dict]
                 can_post_weird = False
                 logging.info(f"⏳ Weird Tweet Cooldown: Son atılandan beri 24 saat geçmedi.")
         except:
-            pass # Tarih bozuksa yoksay, izin ver
+            pass # Ignore a malformed date and allow it
 
     for tm in trademarks:
         serial = tm.get('serial_number', '')
@@ -529,17 +529,17 @@ def filter_and_select(trademarks: List[Dict], max_tweets: int = 4) -> List[Dict]
             
         score, reasons = calculate_importance_score(tm)
         
-        # WEIRD CHECK (Sadece izin varsa)
+        # WEIRD CHECK (only when allowed)
         if can_post_weird:
             w_res = weird_filter.check_weirdness(tm.get('mark_name', ''), tm.get('goods_services', ''))
             if w_res['is_weird']:
                 tm['weird_score'] = w_res['score']
                 tm['weird_reason'] = w_res['reason']
-                # En komiğini sakla
+                # Keep the funniest one
                 if not weird_candidate or tm['weird_score'] > weird_candidate['weird_score']:
                     weird_candidate = tm
         
-        # Normal Puanlama
+        # Regular scoring
         if score > 0:
             tm['score'] = score
             tm['reasons'] = reasons
@@ -547,22 +547,22 @@ def filter_and_select(trademarks: List[Dict], max_tweets: int = 4) -> List[Dict]
             tm['interest_reason'] = ', '.join(reasons[:2])
             scored_items.append(tm)
             
-    # Puana göre sırala (Büyükten küçüğe)
+    # Sort by score (descending)
     scored_items.sort(key=lambda x: x['score'], reverse=True)
     
     logging.info(f"📊 Puanlama sonucu: {len(scored_items)} aday tweet")
     
     final_selection = []
     
-    # 1. Weird Candidate Ekle (ALTIN VURUŞ - Max 1)
+    # 1. Add the weird candidate (GOLDEN SHOT - max 1)
     if weird_candidate:
         logging.info(f"🤪 Weird USPTO Bulundu: {weird_candidate['mark_name']} (Puan: {weird_candidate['weird_score']})")
         weird_candidate['category'] = 'weird'
-        # Listede varsa çıkar (tekrar etmesin)
+        # Remove it from the list if present (avoid a duplicate)
         scored_items = [item for item in scored_items if item['serial_number'] != weird_candidate['serial_number']]
         final_selection.append(weird_candidate)
     
-    # 2. Geriye kalan boşlukları normal iyilerle doldur
+    # 2. Fill the remaining slots with the regular top picks
     remaining = max_tweets - len(final_selection)
     if remaining > 0:
         final_selection.extend(scored_items[:remaining])
@@ -589,7 +589,7 @@ def save_posted(serial: str, text: str, tweet_id: str, category: str = ''):
         "serial": serial,
         "tweet_id": tweet_id,
         "text": text[:80],
-        "category": category, # Kategori bilgisini de tut
+        "category": category, # Keep the category as well
         "time": datetime.now().isoformat()
     })
     
@@ -597,7 +597,7 @@ def save_posted(serial: str, text: str, tweet_id: str, category: str = ''):
     if category == 'weird':
         data['last_weird_time'] = datetime.now().isoformat()
         
-    # Max 500 kayıt tut
+    # Keep at most 500 records
     data["serial_numbers"] = data["serial_numbers"][-500:]
     data["tweets"] = data["tweets"][-500:]
     with open(POSTED_FILE, 'w') as f:
@@ -617,7 +617,7 @@ def get_x_client():
 # ============== TWEET FORMATTING (AI & CLASSIC) ==============
 
 def generate_ai_commentary(mark: str, goods: str, owner: str) -> str:
-    """OpenAI kullanarak tweeti gazeteci gibi yorumla"""
+    """Use OpenAI to comment on the tweet like a journalist"""
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         return None
@@ -652,7 +652,7 @@ def generate_ai_commentary(mark: str, goods: str, owner: str) -> str:
         return None
 
 def generate_ai_weird_commentary(mark: str, goods: str, owner: str) -> str:
-    """OpenAI ile garip markaları komedyen gibi yorumla"""
+    """Use OpenAI to comment on weird trademarks like a comedian"""
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key: return None
         
@@ -676,7 +676,7 @@ def generate_ai_weird_commentary(mark: str, goods: str, owner: str) -> str:
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
             max_tokens=60,
-            temperature=0.9 # Biraz daha yaratıcı olsun
+            temperature=0.9 # A bit more creative
         )
         
         return resp.choices[0].message.content.strip()
@@ -685,7 +685,7 @@ def generate_ai_weird_commentary(mark: str, goods: str, owner: str) -> str:
         return None
 
 def format_tweet(tm: Dict) -> str:
-    """Tweet formatla - AI destekli hibrit yapı"""
+    """Format the tweet - AI-assisted hybrid layout"""
     mark = (tm.get('mark_name') or 'Unknown')[:40]
     serial = tm.get('serial_number', '')
     date_str = tm.get('filing_date_raw', '')
@@ -693,27 +693,27 @@ def format_tweet(tm: Dict) -> str:
     desc = (tm.get('goods_services') or '').strip()
     url = f"https://tsdr.uspto.gov/caseviewer/SNUM/{serial}"
 
-    # 1. AI YORUMU DENE (Graceful Fallback)
+    # 1. TRY AI COMMENTARY (graceful fallback)
     try:
-        # Kategoriye göre prompt seç
+        # Pick the prompt by category
         if tm.get('category') == 'weird':
             ai_text = generate_ai_weird_commentary(mark, desc, owner)
         else:
             ai_text = generate_ai_commentary(mark, desc, owner)
             
         if ai_text:
-            # Başarılı! Hibrid Formatı Oluştur
-                # Başarılı! Hibrid Formatı Oluştur
+            # Success! Build the hybrid format
+                # Success! Build the hybrid format
                 # AI Hook + Structured Data Block
                 
-                # Description Truncate (Kısa tut)
+                # Truncate the description (keep it short)
                 short_desc = (desc[:60] + '...') if len(desc) > 60 else desc
                 
                 data_block = f"📌 {mark}\n📝 {short_desc}\n🏢 {owner}"
                 
                 tweet = f"{ai_text}\n\n{data_block}\n\n🔗 {url}"
                 
-                # Hashtag ekle (AI genelde eklemez)
+                # Add hashtags (the AI usually doesn't)
                 hashtags = []
                 text_lower = (mark + " " + desc).lower()
                 if 'ai' in text_lower or 'gpt' in text_lower: hashtags.append("#AI")
@@ -730,14 +730,14 @@ def format_tweet(tm: Dict) -> str:
                 if hashtags:
                     tweet += "\n\n" + " ".join(hashtags)
                     
-                return tweet[:280] # Garantile
+                return tweet[:280] # Enforce the limit
     except:
         pass # Fallback to classic
 
-    # 2. KLASİK FORMAT (Yedek)
-    # Description (Goods/Services) - max 110 karakter (Optimize edildi)
+    # 2. CLASSIC FORMAT (fallback)
+    # Description (Goods/Services) - max 110 characters (tuned)
     # desc = (tm.get('goods_services') or '').strip() # Already defined above
-    # Gereksiz boşlukları ve satır sonlarını temizle
+    # Collapse extra whitespace and line breaks
     desc = ' '.join(desc.split())
     if len(desc) > 110:
         desc = desc[:107] + "..."
@@ -766,7 +766,7 @@ def format_tweet(tm: Dict) -> str:
         emoji = '📝'
     
     # Replace Owner with Twitter Handle if known
-    # Regex ile güvenli değişim
+    # Safe replacement via regex
     owner_lower = owner.lower()
     for company, handle in KNOWN_COMPANIES.items():
         pattern = r'\b' + re.escape(company.lower()) + r'\b'
@@ -795,14 +795,14 @@ def format_tweet(tm: Dict) -> str:
          ]
          intro = random.choice(intros) + "\n\n"
              
-    # Tweet oluştur
+    # Build the tweet
     tweet = f"{intro}{emoji} {header_text}\n\n📌 {mark}"
     
     if desc:
         tweet += f"\n📝 {desc}"
         
     if owner:
-         # Şirket ismi çok uzunsa ve handle yoksa kısalt
+         # Shorten the company name if it is too long and has no handle
         if len(owner) > 40 and '@' not in owner:
             owner = owner[:37] + "..."
         tweet += f"\n🏢 {owner}"
@@ -810,7 +810,7 @@ def format_tweet(tm: Dict) -> str:
     tweet += f"\n📅 {date_str}"
     
     # Dynamic Hashtags
-    hashtags = [] # Temiz görünüm için default hashtag yok
+    hashtags = [] # No default hashtags, for a clean look
     
     # Add category-specific hashtags
     text_lower = (mark + " " + desc).lower()
@@ -837,7 +837,7 @@ def format_tweet(tm: Dict) -> str:
     for company, ticker in KNOWN_TICKERS.items():
         pattern = r'\b' + re.escape(company.lower()) + r'\b'
         if re.search(pattern, owner_lower):
-             hashtags.append(ticker) # $AAPL vb ekle
+             hashtags.append(ticker) # Add $AAPL etc.
              found_ticker = ticker
              break
         
@@ -848,19 +848,19 @@ def format_tweet(tm: Dict) -> str:
 
 
 def get_x_api_v1():
-    """Media upload için v1.1 API client"""
+    """v1.1 API client for media upload"""
     auth = tweepy.OAuthHandler(X_API_KEY, X_API_SECRET)
     auth.set_access_token(X_ACCESS_TOKEN, X_ACCESS_TOKEN_SECRET)
     return tweepy.API(auth)
 
 
 def post_tweet(text: str, media_path: Optional[str] = None) -> Optional[str]:
-    """Tweet at (Opsiyonel görsel ile)"""
+    """Post a tweet (with an optional image)"""
     try:
         client = get_x_client() # v2.0
         media_id = None
         
-        # 1. Görsel yükle (varsa)
+        # 1. Upload the image (if any)
         if media_path and os.path.exists(media_path):
             try:
                 api_v1 = get_x_api_v1()
@@ -871,7 +871,7 @@ def post_tweet(text: str, media_path: Optional[str] = None) -> Optional[str]:
                 logging.error(f"Görsel yükleme hatası: {e}")
                 print(f"⚠️ Görsel yüklenemedi, twistsiz devam ediliyor...")
         
-        # 2. Tweet at
+        # 2. Post the tweet
         if media_id:
             response = client.create_tweet(text=text, media_ids=[media_id])
         else:
@@ -883,14 +883,14 @@ def post_tweet(text: str, media_path: Optional[str] = None) -> Optional[str]:
     except Exception as e:
         error_msg = f"Tweet hatası: {e}"
         if hasattr(e, 'response') and e.response is not None:
-             # Headerları yazdır (Rate limit için)
+             # Include the headers (for rate limit info)
              headers = e.response.headers
              if headers:
                  limit = headers.get('x-rate-limit-remaining')
                  reset = headers.get('x-rate-limit-reset')
                  error_msg += f" | Limit: {limit} | Reset: {reset}"
                  
-             # Gövdeyi yazdır (Detaylı hata mesajı için)
+             # Include the body (for the detailed error message)
              try:
                 error_msg += f" | Body: {e.response.text}"
              except:
@@ -901,11 +901,11 @@ def post_tweet(text: str, media_path: Optional[str] = None) -> Optional[str]:
 
 def tweet_candidates(candidates: List[Dict], dry_run: bool = False):
     """
-    Seçilen adayları tweet at (veya preview yap)
+    Tweet the selected candidates (or preview them)
     """
     print(f"\n📢 Tweet atılıyor{'(DRY RUN)' if dry_run else ''}...")
     
-    # Görsel indirmek için scraper (sadece download methodu için)
+    # Scraper for downloading images (used only for its download method)
     scraper = TSDRScraper()
     
     for i, tm in enumerate(candidates, 1):
@@ -914,15 +914,15 @@ def tweet_candidates(candidates: List[Dict], dry_run: bool = False):
         
         tweet_text = format_tweet(tm)
         
-        # --- GÖRSEL HAZIRLIĞI ---
+        # --- IMAGE PREPARATION ---
         media_path = None
         try:
-            # 1. Önce resmi var mı bak (Drawing)
+            # 1. First check whether it has an image (drawing)
             if tm.get('image_url'):
                 print(f"   📥 Görsel indiriliyor: {tm['image_url']}")
                 media_path = scraper.download_image(tm['image_url'], tm.get('serial_number'))
             
-            # 2. Yoksa Kart Oluştur (Card Gen)
+            # 2. Otherwise generate a card (card gen)
             if not media_path:
                 print(f"   🎨 Kartvizit oluşturuluyor...")
                 media_path = generate_trademark_card(
@@ -930,7 +930,7 @@ def tweet_candidates(candidates: List[Dict], dry_run: bool = False):
                     owner=tm.get('owner', 'Unknown'),
                     date_str=tm.get('filing_date_raw', '2025'),
                     serial=tm.get('serial_number'),
-                    description=tm.get('goods_services', '') # Görselde açıklama göster
+                    description=tm.get('goods_services', '') # Show the description on the image
                 )
         except Exception as e:
             logging.error(f"Görsel hazırlama hatası: {e}")
@@ -948,11 +948,11 @@ def tweet_candidates(candidates: List[Dict], dry_run: bool = False):
             if tweet_id:
                 save_posted(tm.get('serial_number'), tweet_text, tweet_id, category=tm.get('category', ''))
             
-            # Temizlik
+            # Cleanup
             if media_path and os.path.exists(media_path):
                 os.remove(media_path)
                 
-            # Tweetler arası rastgele bekleme (3-7 dk) - Bot Detection Önlemi
+            # Random wait between tweets (3-7 min) - bot detection precaution
             wait_time = random.randint(180, 420)
             print(f"⏳ Bekleniyor: {wait_time // 60} dakika ({wait_time} sn)...")
             time.sleep(wait_time)
@@ -960,23 +960,23 @@ def tweet_candidates(candidates: List[Dict], dry_run: bool = False):
     print(f"\n✅ Tamamlandı!")
 
 
-# ============== ANA FONKSİYONLAR ==============
+# ============== MAIN FUNCTIONS ==============
 
 def run_bot(max_tweets: int = 4, dry_run: bool = False):
     """
-    Bot'u çalıştır (Eski Yöntem - Geriye dönük uyumluluk için)
+    Run the bot (legacy path - kept for backward compatibility)
     """
-    # Bu fonksiyon artık ana akışın bir parçası değil,
-    # ancak kodun diğer yerlerinde çağrılıyor olabilir diye tutuyoruz.
-    # Asıl akış main() içindedir.
+    # This function is no longer part of the main flow,
+    # but we keep it in case it is still called elsewhere in the code.
+    # The real flow lives in main().
     trademarks = get_trademarks_for_today()
     if not trademarks:
         print("❌ Trademark bulunamadı!")
         return
     
-    # DÜZELTME: Doğru fonksiyon ismi filter_and_select
+    # FIX: the correct function name is filter_and_select
     candidates = filter_and_select(trademarks, max_tweets)
-    # filter_and_select zaten max_tweets kadar döndürüyor ama yine de slicing yapalım ne olur ne olmaz
+    # filter_and_select already returns at most max_tweets, but slice anyway just in case
     selected = candidates[:max_tweets]
 
     tweet_candidates(selected, dry_run)
@@ -1015,12 +1015,12 @@ def main():
         report = analyzer.generate_weekly_report()
         print(report)
         
-        # Tweet at (Eğer --tweet argümanı varsa)
+        # Post the tweet (if the --tweet argument is given)
         if '--tweet' in sys.argv:
             print("📢 Rapor tweetleniyor...")
             client = get_x_client() # Client init
-            # Rapor zaten kısa (280 char kontrolü analyzer içinde yapılmalı veya burada)
-            # Analyzer raporu biraz uzun olabilir, kontrol edelim
+            # The report is already short (the 280-char check belongs in the analyzer or here)
+            # The analyzer report can run a bit long, so check it
             if len(report) > 280:
                 report = report[:277] + "..."
             
@@ -1028,7 +1028,7 @@ def main():
         return
 
     elif command == 'stats':
-        # --- İYİLEŞTİRİLMİŞ STATS (JSON + GÖRSEL) ---
+        # --- IMPROVED STATS (JSON + IMAGE) ---
         print("\n📊 --- BUGÜNÜN DETAYLI İSTATİSTİKLERİ ---")
         # For simplicity, we can load cache and print basic info
         cache = load_daily_cache()
@@ -1055,11 +1055,11 @@ def main():
 
     # 2. Filter & Score
     print("🔍 Filtreleniyor...")
-    # filter_and_select hem puanlar hem de en iyileri seçer
+    # filter_and_select both scores and picks the best
     selected = filter_and_select(trademarks, MAX_TWEETS_PER_RUN)
     print(f"INFO - 📊 Puanlama sonucu ve seçim: {len(selected)} aday tweet")
     
-    # Top N selection (filter_and_select zaten yaptı ama değişken adı uyumu için)
+    # Top N selection (filter_and_select already did it; kept for variable-name consistency)
     # selected = candidates[:MAX_TWEETS_PER_RUN]
     print(f"🎯 Seçilen: {len(selected)} trademark")
     

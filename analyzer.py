@@ -10,7 +10,7 @@ class Analyzer:
         self.history = HistoryManager()
 
     def generate_weekly_report(self) -> str:
-        """Son 7 günün trendlerini analiz et ve rapor oluştur"""
+        """Analyze the last 7 days of trends and build a report"""
         recent_data = self.history.get_recent_data(days=7)
         
         if not recent_data:
@@ -18,7 +18,7 @@ class Analyzer:
 
         total_count = len(recent_data)
         
-        # 1. Kelime Analizi (AI, Crypto, vs)
+        # 1. Keyword analysis (AI, Crypto, etc.)
         keywords = ['AI', 'GPT', 'Crypto', 'Blockchain', 'Metaverse', 'Quantum', 'Robot', 'Drone', 'Gaming', 'Food']
         keyword_counts = Counter()
         
@@ -28,15 +28,15 @@ class Analyzer:
                 if kw.upper() in text:
                     keyword_counts[kw] += 1
         
-        # En popüler 3 kelime
+        # Top 3 keywords
         top_keywords = keyword_counts.most_common(3)
         
-        # 2. Şirket Analizi
+        # 2. Company analysis
         exclude_owners = ['UNKNOWN', 'N/A', '']
         owners = [tm.get('owner') for tm in recent_data if tm.get('owner') not in exclude_owners]
         top_owners = Counter(owners).most_common(3)
         
-        # 3. Rapor Oluştur
+        # 3. Build the report
         report = f"📊 HAFTALIK PATENT RAPORU ({datetime.now().strftime('%d %b')})\n\n"
         
         if top_keywords:
@@ -48,7 +48,7 @@ class Analyzer:
         if top_owners:
             report += "🏆 Lider Şirketler:\n"
             for owner, count in top_owners:
-                # Kısalt
+                # Shorten
                 short_owner = owner[:25] + "..." if len(owner) > 25 else owner
                 report += f"• {short_owner}: {count}\n"
         

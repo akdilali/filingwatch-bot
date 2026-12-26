@@ -49,7 +49,7 @@ class SECMonitor:
             logger.error(f"State save error: {e}")
 
     def get_filings(self):
-        """RSS feedinden son formları çeker"""
+        """Fetches the latest forms from the RSS feed"""
         try:
             resp = requests.get(SEC_RSS_URL, headers=self.headers, timeout=20)
             if resp.status_code != 200:
@@ -57,13 +57,13 @@ class SECMonitor:
                 return []
             
             # Atom Feed Parsing
-            # XML namespace sorunu yaşamamak için basit string işlemi veya feedparser kullanılabilir
-            # Burada ElementTree ile namespace'i handle ederek gidelim
+            # To avoid XML namespace issues, plain string handling or feedparser could be used
+            # Here we go with ElementTree and handle the namespace
             root = ET.fromstring(resp.content)
             entries = []
             
             # Atom namespace usually: {http://www.w3.org/2005/Atom}
-            # Basitçe taglerde 'entry' arayalım
+            # Simply look for 'entry' in the tags
             for child in root:
                 if 'entry' in child.tag:
                     entries.append(child)
@@ -77,29 +77,29 @@ class SECMonitor:
                     if 'summary' in node.tag: f['summary'] = node.text
                     if 'updated' in node.tag: f['date'] = node.text
                 
-                # Sadece Form D (zaten URL filter var ama teyit edelim)
+                # Form D only (the URL already filters, but double-check)
                 if 'D' in f.get('title', ''):
                     filings.append(f)
             
-            return filings # En eskiden yeniye veya tam tersi. RSS genelde Yeni->Eski verir.
+            return filings # Oldest to newest or the reverse. RSS usually gives newest -> oldest.
             
         except Exception as e:
             logger.error(f"RSS Parse Error: {e}")
             return []
 
     def get_details(self, filing_link):
-        """Detay sayfasına gidip Miktarı çeker"""
-        # filing_link şuna benzer: https://www.sec.gov/Archives/edgar/data/123/000123...-index.htm
-        # Bizim asıl XML/HTML dokümanına ihtiyacımız var.
-        # Index sayfasını scrape edip "Primary Document" tablosundan ilk linki alacağız.
+        """Opens the detail page and extracts the amount"""
+        # filing_link looks like this: https://www.sec.gov/Archives/edgar/data/123/000123...-index.htm
+        # What we actually need is the XML/HTML document.
+        # We scrape the index page and take the first link from the "Primary Document" table.
         
         try:
-            # 1. Index Sayfası
+            # 1. Index page
             resp = requests.get(filing_link, headers=self.headers, timeout=10)
             soup = BeautifulSoup(resp.content, 'html.parser')
             
-            # Primary Document linkini bul
-            # Tablo class="tableFile"
+            # Find the Primary Document link
+            # Table class="tableFile"
             doc_link = None
             for row in soup.find_all('tr'):
                 cols = row.find_all('td')
@@ -111,22 +111,22 @@ class SECMonitor:
                         a_tag = cols[2].find('a')
                         if a_tag:
                             href = a_tag['href']
-                            # Öncelik XML, yoksa HTML
+                            # Prefer XML, otherwise HTML
                             current_link = "https://www.sec.gov" + href
                             if not doc_link or href.endswith('.xml'):
                                 doc_link = current_link
                                 if href.endswith('.xml'): 
-                                    break # XML bulduk, tamamdır
+                                    break # Found the XML, done
             
             if not doc_link:
                 return None, 0
 
-            # 2. Dokümanı Çek
-            time.sleep(0.2) # Rate limit nezaketi
+            # 2. Fetch the document
+            time.sleep(0.2) # Rate limit courtesy
             resp_doc = requests.get(doc_link, headers=self.headers, timeout=10)
             content = resp_doc.text
             
-            # 3. Regex ile "Total Amount Sold" bul
+            # 3. Find "Total Amount Sold" via regex
             # XML pattern: <totalAmountSold>1000000</totalAmountSold>
             # HTML pattern: "Total Amount Sold" ... "$ 1,000,000"
             
@@ -141,12 +141,12 @@ class SECMonitor:
             
             # Pattern 2: Text Search (Fallback)
             if amount == 0:
-                # "Total Amount Sold" yazısını bul
+                # Find the "Total Amount Sold" text
                 idx = content.find("Total Amount Sold")
                 if idx != -1:
                     snippet = content[idx:idx+200]
-                    # "$ 350,000" veya "350000"
-                    # Basit regex: $ ve rakamlar
+                    # "$ 350,000" or "350000"
+                    # Simple regex: $ and digits
                     nums = re.findall(r'\$?\s?([0-9,]{4,})', snippet)
                     if nums:
                         try: amount = float(nums[0].replace(',', ''))
@@ -170,13 +170,13 @@ class SECMonitor:
         logger.info("SEC Bot taraması başladı...")
         filings = self.get_filings()
         
-        # Yeni -> Eski geliyor. Terse çevirelim ki eskiden yeniye tweet atalım (kronolojik)
+        # Comes newest -> oldest. Reverse it so we tweet oldest to newest (chronological)
         filings.reverse()
         
         new_last_link = self.last_link
         processed_count = 0
         
-        # Eğer ilk çalıştırışsa, hepsini tweet atma, sadece sonuncuyu işaretle
+        # On the first run, don't tweet everything; just mark the latest one
         if not self.last_link and filings:
             self.save_state(filings[-1]['link'])
             logger.info("İlk kurulum: State kaydedildi, tweet atılmadı.")
@@ -184,24 +184,24 @@ class SECMonitor:
 
         for f in filings:
             link = f['link']
-            title = f['title'] # Örn: "Form D - OPENAI INC (000...)"
+            title = f['title'] # E.g. "Form D - OPENAI INC (000...)"
             
-            # State kontrolü: Eğer bu link daha önce işlendiyse (veya ondan öncekilerse) atla
-            # Basit mantık: Link eşitse dur (yeniye doğru gidiyorduk... actually reverse ettik)
+            # State check: skip this link if it was already processed (or is older than that)
+            # Simple logic: stop when the link matches (we were heading towards newer... actually we reversed it)
             # Logic: We process everything NEWER than last_link.
-            # RSS linkleri unique id gibidir.
+            # RSS links act like unique ids.
             
-            # Ancak RSS listesinde last_link'i bulup sonrasını almak daha güvenli.
-            # Biz basitçe: Eğer link == last_link ise, bu noktaya kadar olanları zaten işledik (reverse listede).
-            # Hayır, reverse listede: [Eski .... Last ... Yeni ... Yeni]
-            # Flag mantığı kuralım.
+            # Still, finding last_link in the RSS list and taking what follows is safer.
+            # Put simply: if link == last_link, everything up to this point is already processed (in the reversed list).
+            # No, in the reversed list: [Old .... Last ... New ... New]
+            # Use flag-based logic instead.
             pass 
         
-        # Daha sağlam mantık:
-        # RSS'teki sırayı (Yeni->Eski) kullanalım. Last_link'i görene kadar toplayalım.
-        # Sonra toplananları (Yenileri) ters çevirip tweet atalım.
+        # More robust logic:
+        # Use the RSS order (newest -> oldest). Collect entries until we hit last_link.
+        # Then reverse the collected (new) entries and tweet them.
         
-        filings = self.get_filings() # Tekrar al (Yeni -> Eski)
+        filings = self.get_filings() # Fetch again (newest -> oldest)
         new_entries = []
         
         for f in filings:
@@ -215,16 +215,16 @@ class SECMonitor:
 
         logger.info(f"{len(new_entries)} yeni bildirim var. Detaylar çekiliyor...")
         
-        # Eskiden yeniye işle
+        # Process oldest to newest
         for f in reversed(new_entries):
-            # Şirket ismini al: "D - Company Name (CIK)" -> "Company Name"
+            # Extract the company name: "D - Company Name (CIK)" -> "Company Name"
             # Title format: "D - OpenAI, Inc. (0001956665) (Filer)"
             company_name = "Unknown Company"
             try:
                 parts = f['title'].split('-')
                 if len(parts) > 1:
                     raw_name = parts[1].strip()
-                    # Parantezleri temizle (CIK kodu vs)
+                    # Strip the parentheses (CIK code etc.)
                     company_name = re.sub(r'\s*\(.*?\)', '', raw_name).strip()
             except:
                 pass
@@ -233,7 +233,7 @@ class SECMonitor:
             
             if amount < MIN_AMOUNT:
                 logger.info(f"Skipped {company_name}: ${amount:,.0f} < ${MIN_AMOUNT:,.0f}")
-                new_last_link = f['link'] # Yine de ilerle
+                new_last_link = f['link'] # Advance anyway
                 continue
                 
             # WHALE ALERT! 🐋
@@ -254,18 +254,18 @@ class SECMonitor:
             tweet = f"{emoji} {header}\n\n🏢 {company_name}\n💵 {self.format_amount(amount)} Raised\n\n📄 Form D (Private Placement)\n🔗 {doc_link}"
             
             # Ticker check?
-            # Özel şirketlerde ticker olmaz ama yine de check edelim
+            # Private companies have no ticker, but check anyway
             
             logger.info(f"Yayınlanıyor: {company_name} - {amount}")
             try:
                 post_tweet(tweet)
-                time.sleep(5) # Flood yapma
+                time.sleep(5) # Don't flood
             except Exception as e:
                 logger.error(f"Tweet error: {e}")
                 
             new_last_link = f['link']
             
-        # En son işlenen linki kaydet
+        # Save the last processed link
         self.save_state(new_last_link)
         logger.info("SEC taraması tamamlandı.")
 

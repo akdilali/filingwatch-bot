@@ -3,7 +3,7 @@ import textwrap
 import os
 import random
 
-# TEMA RENKLERİ (PREMIUM DARK MODE)
+# THEME COLORS (PREMIUM DARK MODE)
 THEME_BG = (15, 23, 42)         # Slate 900 (Deep Navy)
 THEME_TEXT = (248, 250, 252)    # Slate 50 (White)
 THEME_ACCENT = (59, 130, 246)   # Blue 500 (Electric Blue)
@@ -11,7 +11,7 @@ THEME_SUBTEXT = (148, 163, 184) # Slate 400 (Light Grey)
 THEME_DIVIDER = (30, 41, 59)    # Slate 800
 
 def get_font(size, bold=False):
-    """Sistem fontlarını bul veya varsayılanı kullan"""
+    """Find a system font or fall back to the default"""
     font_paths = [
         # macOS Fonts
         "/System/Library/Fonts/SFNSMono.ttf", # Terminal Font looks cool
@@ -35,13 +35,13 @@ def get_font(size, bold=False):
     return ImageFont.load_default()
 
 def draw_tech_grid(d, w, h):
-    """Arka plana siber/teknolojik ince çizgiler"""
+    """Thin cyber/tech grid lines on the background"""
     step = 50
-    # Dikey çizgiler (Çok silik)
+    # Vertical lines (very faint)
     for x in range(0, w, step):
         d.line([(x, 0), (x, h)], fill=(30, 41, 59), width=1)
     
-    # Yatay çizgiler
+    # Horizontal lines
     for y in range(0, h, step):
         d.line([(0, y), (w, y)], fill=(30, 41, 59), width=1)
 
@@ -68,20 +68,20 @@ def generate_trademark_card(
     # 3. Accent Bar (Top Neon Line)
     d.rectangle([0, 0, W, 8], fill=THEME_ACCENT)
     
-    # 4. Sol Kenar Çubuğu (Terminal Style)
+    # 4. Left sidebar (terminal style)
     # d.rectangle([0, 0, 20, H], fill=THEME_ACCENT) 
     
-    # --- LAYOUT HESAPLAMALARI ---
+    # --- LAYOUT CALCULATIONS ---
     padding_x = 80
     current_y = 100
     
-    # 5. Üst Başlık: "NEW TRADEMARK APPLICATION"
+    # 5. Top header: "NEW TRADEMARK APPLICATION"
     # User Request: Remove header
     # font_small = get_font(24, bold=True)
     # d.text((padding_x, 60), "> NEW_FILING_DETECTED", font=font_small, fill=THEME_ACCENT)
     
-    # 6. Marka İsmi (BÜYÜK)
-    # Font boyutu dinamik
+    # 6. Mark name (LARGE)
+    # Dynamic font size
     font_size = 110
     if len(mark_name) > 12: font_size = 90
     if len(mark_name) > 20: font_size = 70
@@ -98,7 +98,7 @@ def generate_trademark_card(
         
     current_y += 30 # Spacer
     
-    # 7. Açıklama (Description) - Code Block Görünümü
+    # 7. Description - code block look
     if description:
         clean_desc = description.replace('\n', ' ').strip()
         
@@ -110,33 +110,33 @@ def generate_trademark_card(
         wrapper_desc = textwrap.TextWrapper(width=60)
         desc_lines = wrapper_desc.wrap(clean_desc)
         
-        # Max 5 satır
+        # Max 5 lines
         desc_lines = desc_lines[:5]
         
-        # Soluna dikey çizgi çek (Alıntı gibi)
+        # Draw a vertical line on its left (like a quote)
         start_desc_y = current_y
         
         for line in desc_lines:
             d.text((padding_x + 30, current_y), line, font=font_desc, fill=THEME_SUBTEXT)
             current_y += (desc_font_size * 1.4)
             
-        # Dikey gri çizgi
+        # Vertical grey line
         d.line([(padding_x, start_desc_y + 5), (padding_x, current_y - 10)], fill=THEME_DIVIDER, width=4)
 
     # 8. Footer (Metadata)
-    # En alta sabitle
+    # Pin to the bottom
     footer_y = H - 100
     
     # Owner
     font_label = get_font(20, bold=True)
     font_val = get_font(24, bold=False)
     
-    # İkon yerine basit metin
+    # Plain text instead of an icon
     d.text((padding_x, footer_y), "OWNER", font=font_label, fill=THEME_ACCENT)
     d.text((padding_x, footer_y + 30), owner[:40], font=font_val, fill=THEME_TEXT)
     
     # Date (Moved to Right, Renamed to PATENT DATE per request)
-    # Eski Serial ID pozisyonuna taşındı (W - 250)
+    # Moved to the old Serial ID position (W - 250)
     d.text((W - 250, footer_y), "PATENT DATE", font=font_label, fill=THEME_ACCENT)
     d.text((W - 250, footer_y + 30), date_str, font=font_val, fill=THEME_TEXT)
     

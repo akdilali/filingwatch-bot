@@ -6,6 +6,18 @@ A Python bot that watches new USPTO trademark filings, picks the most interestin
 
 ## How it works
 
+```mermaid
+flowchart LR
+    tsdr["USPTO TSDR"] --> scan["Incremental scan<br/>tsdr_scraper.py"]
+    scan --> score["Scoring and filters<br/>main_v2.py, weird_filter.py"]
+    score --> pick["Top filings,<br/>not posted before"]
+    pick --> visual["Drawing or card image<br/>visuals.py"]
+    visual --> post["Post to X<br/>Tweepy + AI comment"]
+    scan --> history[("history.json")]
+    history --> weekly["Weekly stats<br/>analyzer.py"]
+    weekly --> post
+```
+
 1. **Incremental scan** – `tsdr_scraper.py` finds the latest trademark serial number on USPTO TSDR, compares it with the last serial stored in `scraper_state.json` and fetches only the filings in between. Requests run in parallel with rate limiting and retries. If the bot has been offline for a long time, the catch-up is capped at the latest 2,000 filings.
 2. **Scoring** – `main_v2.py` gives each filing an importance score based on the owner (well-known companies), technology keywords and popular sectors. `weird_filter.py` flags unusual filings; at most one of those is posted per day.
 3. **Selection** – the top two filings per run are selected. Anything already listed in `posted_tweets.json` is skipped, so a filing is never posted twice.
